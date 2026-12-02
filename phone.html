@@ -259,7 +259,7 @@
       d.textContent = "HIBA: " + (e.reason && e.reason.message ? e.reason.message : e.reason);
       document.body.appendChild(d);
     });
-    const VER = "v8";
+    const VER = "v9";
     const vd = document.createElement("div");
     vd.style.cssText = "position:fixed;bottom:2px;right:6px;font-size:9px;color:#555;z-index:99;";
     vd.textContent = VER;
@@ -313,7 +313,7 @@
         playerName: "Játékos név", nameHint: "3–15 karakter (betű, szám, _).",
         password: "Jelszó", passHint: "Min. 3 karakter.", stayLoggedIn: "Bejelentkezve maradok ezen az eszközön",
         register: "Regisztráció", hi: "Szia",
-        chooseAction: "Válassz műveletet", joinRoom: "Join Room",
+        chooseAction: "Válassz műveletet", joinRoom: "Szobához csatlakozás",
         backToRoom: "Vissza a szobába", leaveRoom: "Kilépés a szobából",
         mainHint: "Kérj a gépről szobakódot és jelszót, vagy fogadj el egy meghívást.",
         joinSub: "Csatlakozás",
@@ -322,7 +322,8 @@
         next: "Tovább", back: "Vissza", joining: "Belépés...",
         giveValue: "Adj meg értéket.", error: "Hiba", retry: "Újra",
         invTitle: "Meghívás", accept: "Elfogadás", decline: "Elutasítás",
-        players: "Játékosok", spectators: "Nézők",
+        invitedYou: " meghívott a ", invitedRoom: " szobába.",
+        players: "Játékosok", spectators: "Nézők", you: "te",
         waitingStart: "Várakozás az indításra...",
         spectator: "A játék elindult — te néző vagy",
         gameStopped: "A játék leállt — várakozás az indításra",
@@ -348,7 +349,8 @@
         next: "Next", back: "Back", joining: "Joining...",
         giveValue: "Enter a value.", error: "Error", retry: "Retry",
         invTitle: "Invitation", accept: "Accept", decline: "Decline",
-        players: "Players", spectators: "Spectators",
+        invitedYou: " invited you to room ", invitedRoom: ".",
+        players: "Players", spectators: "Spectators", you: "you",
         waitingStart: "Waiting for the game to start...",
         spectator: "The game has started — you are a spectator",
         gameStopped: "The game stopped — waiting to start",
@@ -388,7 +390,11 @@
       "Nincs elérhető játékos a szobában.": "No available player in the room.",
       "Csak a szoba adminja rúghat ki.": "Only the room admin can kick.",
       "A szoba már nem létezik.": "The room no longer exists.",
-      "Már egy szobában vagy.": "You are already in a room."
+      "Már egy szobában vagy.": "You are already in a room.",
+      "A jelszó 3–64 karakter legyen.": "Password must be 3–64 characters.",
+      "A kód legfeljebb 16 betű lehet.": "Room code can be at most 16 letters.",
+      "A jelszó legfeljebb 32 szám lehet.": "Room password can be at most 32 digits.",
+      "Érvénytelen kép.": "Invalid image."
     };
     function trMsg(s) { return lang === "en" && MSG_TR[s] ? MSG_TR[s] : s; }
 
@@ -495,8 +501,11 @@
         <button class="btn" id="formNext">${t("next")}</button>
         <button class="btn ghost" id="formBack">${t("back")}</button>
         <div class="msg" id="formMsg"></div>`;
+      const numeric = isPassPhase;
       $("formInput").addEventListener("input", (e) => {
-        e.target.value = e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 12);
+        e.target.value = numeric
+          ? e.target.value.replace(/[^0-9]/g, "").slice(0, 12)
+          : e.target.value.toUpperCase().replace(/[^A-Z]/g, "").slice(0, 12);
       });
       $("formNext").addEventListener("click", () => {
         const v = $("formInput").value.trim();
@@ -545,6 +554,7 @@
       updateMainBtns();
     });
     $("gameBackBtn").addEventListener("click", () => {
+      send({ type: "stop-game" });
       cleanupGame();
       viewEl.style.display = "none";
       showScreen("mainScreen");
@@ -570,7 +580,7 @@
         div.innerHTML = `
           <span class="m-dev">${DEVICE_ICON[m.device] || ICON_PC}</span>
           <span class="m-name">${m.name}</span>
-          <span class="m-tag">${m.name === (me && me.name) ? "te" : ""}</span>`;
+          <span class="m-tag">${m.name === (me && me.name) ? t("you") : ""}</span>`;
         (m.category === "Játékosok" ? pl : sp).appendChild(div);
       }
     }
@@ -617,10 +627,16 @@
           break;
         }
         case "room-error": {
+          const msg = trMsg(data.payload);
+          if (inRoom) {
+            $("waitText").textContent = msg;
+            showScreen("waitScreen");
+            break;
+          }
           showScreen("joinScreen");
           const joinPanel = $("joinPanel");
           joinPanel.innerHTML = `<h2>${t("error")}</h2><div class="msg err" id="errMsg"></div><button class="btn" id="retryBtn" style="margin-top:14px">${t("retry")}</button>`;
-          $("errMsg").textContent = trMsg(data.payload);
+          $("errMsg").textContent = msg;
           $("retryBtn").addEventListener("click", () => showScreen("mainScreen"));
           break;
         }
@@ -644,10 +660,15 @@
           break;
         }
         case "game-stopped": {
+          const wasView = viewEl.style.display === "block";
           cleanupGame();
           viewEl.style.display = "none";
-          showScreen("waitScreen");
-          $("waitText").textContent = t("gameStopped");
+          if (!inRoom) {
+            showScreen("mainScreen");
+          } else if (wasView || $("waitScreen").classList.contains("active")) {
+            showScreen("waitScreen");
+            $("waitText").textContent = t("gameStopped");
+          }
           break;
         }
         case "room-deleted": {
@@ -661,9 +682,9 @@
           break;
         }
         case "kicked": {
-          ws.roomCode = null;
           inRoom = false;
           updateMainBtns();
+          cleanupGame();
           document.querySelectorAll(".screen").forEach((s) => s.classList.remove("active"));
           viewEl.style.display = "none";
           $("greetName").textContent = t("kicked");
@@ -685,20 +706,54 @@
     let pendingCandidates = [];
     let cameraTrack = null;
     let torchOn = false;
+    let streamGen = 0;
+    let wakeLock = null;
+
+    async function requestWakeLock() {
+      try {
+        if ("wakeLock" in navigator && !wakeLock) {
+          wakeLock = await navigator.wakeLock.request("screen");
+          wakeLock.addEventListener("release", () => { wakeLock = null; });
+        }
+      } catch (e) {}
+    }
+    function releaseWakeLock() {
+      try { if (wakeLock) wakeLock.release(); } catch (e) {}
+      wakeLock = null;
+    }
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "visible" && viewEl.style.display === "block") requestWakeLock();
+    });
+
+    function resetControls() {
+      ["kUp", "kDn", "kL", "kRg", "kQ", "kE", "kR", "kF", "kCtrl", "kShift", "mLmb", "mRmb"]
+        .forEach((id) => $(id).classList.remove("on"));
+      dotX = 0; dotY = 0; lastMove = 0;
+      mouseDot.classList.add("snap");
+      mouseDot.style.transform = "translate(-50%, -50%)";
+    }
 
     function cleanupGame() {
+      streamGen++;
+      releaseWakeLock();
       if (pc) { try { pc.close(); } catch (e) {} pc = null; }
       if (currentStream) { try { currentStream.getTracks().forEach((t) => t.stop()); } catch (e) {} currentStream = null; }
+      cameraTrack = null;
       remoteSet = false;
       pendingCandidates = [];
       torchOn = false;
+      video.srcObject = null;
+      resetControls();
     }
 
     async function startStream() {
       cleanupGame();
+      const gen = streamGen;
       document.querySelectorAll(".screen").forEach((s) => s.classList.remove("active"));
+      $("invitePopup").classList.remove("show");
       viewEl.style.display = "block";
       connTxt.textContent = t("cameraStart");
+
       let stream;
       try {
         stream = await navigator.mediaDevices.getUserMedia({
@@ -711,8 +766,15 @@
         });
         video.srcObject = stream;
       } catch (err) { connTxt.textContent = t("camError") + err.name + t("httpsNeed"); return; }
+      if (gen !== streamGen) {
+        stream.getTracks().forEach((t) => t.stop());
+        video.srcObject = null;
+        return;
+      }
+
       currentStream = stream;
       cameraTrack = stream.getVideoTracks()[0];
+      if (cameraTrack) cameraTrack.contentHint = "motion";
       torchOn = false;
 
       pc = new RTCPeerConnection({
@@ -723,41 +785,49 @@
           { urls: "turn:openrelay.metered.ca:443?transport=tcp", username: "openrelayproject", credential: "openrelayproject" }
         ]
       });
-      pc.onconnectionstatechange = () => { connTxt.textContent = "WebRTC: " + pc.connectionState; };
-      pc.onicecandidate = (e) => { if (e.candidate) send({ type: "signal", payload: { to: "pc", ice: e.candidate } }); };
-      pc.ondatachannel = (e) => {
-        const ch = e.channel;
-        ch.onopen = () => { led.classList.add("on"); connTxt.textContent = t("connected"); };
-        ch.onclose = () => { connTxt.textContent = t("dcLost"); led.classList.remove("on"); };
-        ch.onmessage = (m) => {
-          try { const cmd = JSON.parse(m.data); if (cmd.type === "state") handleState(cmd); } catch (err) {}
-        };
+      pc.onconnectionstatechange = () => {
+        if (!pc) return;
+        const st = pc.connectionState;
+        connTxt.textContent = st === "connected" ? t("connected")
+          : st === "connecting" ? t("connecting")
+          : st === "disconnected" ? t("dcLost")
+          : "WebRTC: " + st;
+        led.classList.toggle("on", st === "connected");
       };
+      pc.onicecandidate = (e) => { if (e.candidate) send({ type: "signal", payload: { to: "pc", ice: e.candidate } }); };
       stream.getTracks().forEach((t) => pc.addTrack(t, stream));
-
-      // Videó optimalizálás: konstans 20 fps, éles felbontás, nem akad meg
-      try {
-        const sender = pc.getSenders().find((s) => s.track && s.track.kind === "video");
-        if (sender) {
-          const params = sender.getParameters();
-          if (!params.encodings || params.encodings.length === 0) params.encodings = [{}];
-          params.encodings[0].maxBitrate = 2500000;
-          params.encodings[0].maxFramerate = 20;
-          params.degradationPreference = "maintain-framerate";
-          sender.setParameters(params).catch(() => {});
-        }
-      } catch (e) {}
 
       const dc = pc.createDataChannel("control");
       dc.onopen = () => { led.classList.add("on"); connTxt.textContent = t("connected"); };
+      dc.onclose = () => { connTxt.textContent = t("dcLost"); led.classList.remove("on"); };
       dc.onmessage = (m) => {
         try { const cmd = JSON.parse(m.data); if (cmd.type === "state") handleState(cmd); } catch (err) {}
       };
 
-      const offer = await pc.createOffer();
-      await pc.setLocalDescription(offer);
+      let offer;
+      try { offer = await pc.createOffer(); } catch (e) { return; }
+      if (gen !== streamGen || !pc) return;
+      try { await pc.setLocalDescription(offer); } catch (e) { return; }
+      if (gen !== streamGen || !pc) return;
+
+      // Videó optimalizálás: konstans 20 fps, éles felbontás, nem akad meg.
+      // FONTOS: csak a setLocalDescription UTÁN van encoding, különben a setParameters hibára fut.
+      try {
+        const sender = pc.getSenders().find((s) => s.track && s.track.kind === "video");
+        if (sender) {
+          const params = sender.getParameters();
+          if (params.encodings && params.encodings.length > 0) {
+            params.encodings[0].maxBitrate = 3500000;
+            params.encodings[0].maxFramerate = 20;
+            params.degradationPreference = "maintain-framerate";
+            sender.setParameters(params).catch(() => {});
+          }
+        }
+      } catch (e) {}
+
       send({ type: "signal", payload: { to: "pc", sdp: pc.localDescription } });
       connTxt.textContent = t("connecting");
+      requestWakeLock();
     }
 
     function handleSignal(s) {
