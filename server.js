@@ -14,30 +14,44 @@ const MIME = {
   ".css": "text/css",
 };
 
-const server = http.createServer((req, res) => {
-  let file = req.url === "/" ? "pc.html" : req.url.split("?")[0];
-  file = file.replace(/^\/+/, "");
-  if (file === "") file = "pc.html";
+const PUBLIC_ROOT = path.resolve(PUBLIC_DIR);
 
-  const candidates = [path.join(PUBLIC_DIR, file), path.join(__dirname, file)];
-  let i = 0;
-  const tryNext = () => {
-    if (i >= candidates.length) {
-      res.writeHead(404);
-      return res.end("Not found: " + file);
+const server = http.createServer((req, res) => {
+  let urlPath;
+  try {
+    urlPath = decodeURIComponent((req.url || "/").split("?")[0]);
+  } catch (e) {
+    res.writeHead(400, { "Content-Type": "text/plain; charset=utf-8" });
+    return res.end("Bad request");
+  }
+  if (urlPath === "/" || urlPath === "") urlPath = "/pc.html";
+
+  const rel = urlPath.replace(/^\/+/, "");
+  const full = path.resolve(PUBLIC_ROOT, rel);
+  // Biztonság: csak a public mappán belüli fájlok szolgálhatók ki
+  if (full !== PUBLIC_ROOT && !full.startsWith(PUBLIC_ROOT + path.sep)) {
+    res.writeHead(403, { "Content-Type": "text/plain; charset=utf-8" });
+    return res.end("Forbidden");
+  }
+
+  fs.readFile(full, (err, data) => {
+    if (err) {
+      res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
+      return res.end("Not found: " + rel);
     }
-    const full = candidates[i++];
-    fs.readFile(full, (err, data) => {
-      if (err) return tryNext();
-      const ext = path.extname(full);
-      res.writeHead(200, { "Content-Type": MIME[ext] || "text/plain" });
-      res.end(data);
+    const ext = path.extname(full).toLowerCase();
+    const type = MIME[ext] || "application/octet-stream";
+    res.writeHead(200, {
+      "Content-Type": type + (type.startsWith("text/") ? "; charset=utf-8" : ""),
+      "Cache-Control": ext === ".html" ? "no-store" : "public, max-age=300",
+      "X-Content-Type-Options": "nosniff",
     });
-  };
-  tryNext();
+    res.end(data);
+  });
 });
 
-const wss = new WebSocketServer({ server });
+// maxPayload: a szoba-kép (base64) is beleférjen, de ne lehessen végtelen üzenetet küldeni
+const wss = new WebSocketServer({ server, maxPayload: 2 * 1024 * 1024 });
 
 function send(ws, obj) {
   if (ws && ws.readyState === 1) ws.send(JSON.stringify(obj));
@@ -50,19 +64,48 @@ const useRedis = !!(REDIS_URL && REDIS_TOKEN);
 
 async function rdb(command) {
   if (!useRedis) return null;
-  const res = await fetch(REDIS_URL, {
-    method: "POST",
-    headers: { Authorization: "Bearer " + REDIS_TOKEN, "Content-Type": "application/json" },
-    body: JSON.stringify(command),
-  });
-  const data = await res.json();
-  return data.result;
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 6000);
+  try {
+    const res = await fetch(REDIS_URL, {
+      method: "POST",
+      headers: { Authorization: "Bearer " + REDIS_TOKEN, "Content-Type": "application/json" },
+      body: JSON.stringify(command),
+      signal: ctrl.signal,
+    });
+    const data = await res.json();
+    return data.result;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// ================= JELSZÓ-HASH =================
+// Régi (sima szöveges) jelszavakat is elfogadunk, és az első belépésnél titkosítjuk.
+function hashPass(pass, salt) {
+  return crypto.createHash("sha256").update(salt + ":" + pass).digest("hex");
+}
+function makeStoredPass(pass) {
+  const salt = crypto.randomBytes(16).toString("hex");
+  return "h:" + salt + ":" + hashPass(pass, salt);
+}
+function isHashedPass(stored) {
+  return typeof stored === "string" && stored.startsWith("h:");
+}
+function verifyPass(stored, pass) {
+  if (typeof stored !== "string" || !stored) return false;
+  if (isHashedPass(stored)) {
+    const parts = stored.split(":");
+    if (parts.length !== 3) return false;
+    return hashPass(pass, parts[1]) === parts[2];
+  }
+  return stored === pass; // régi, titkosítatlan formátum
 }
 
 // ================= FIÓKOK =================
 const accounts = new Map();
 const tokens = new Map();
-const online = new Map(); // name -> ws
+const sockets = new Set(); // minden nyitott WebSocket kapcsolat
 
 // ================= SZOBÁK =================
 const MAX_ROOMS_PER_OWNER = 3;
@@ -70,7 +113,43 @@ const MAX_ROOMS_PER_OWNER = 3;
 const rooms = new Map();
 
 function normName(v) {
+  return String(v || "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9_]/g, "");
+}
+
+// Régi (ékezet-lecsupaszító) viselkedés a korábban létrehozott fiókokhoz
+function normNameLegacy(v) {
   return String(v || "").trim().toUpperCase().replace(/[^A-Z0-9_]/g, "");
+}
+
+// Szobakód egységes tisztítása (mindenhol ugyanazt kapjuk)
+function normCode(v) {
+  return String(v || "").trim().toUpperCase().replace(/[^A-Z]/g, "").slice(0, 16);
+}
+
+// Csak data:image/... base64 kép mehet be (XSS / hibás adat ellen)
+function isValidImage(s) {
+  return typeof s === "string" &&
+    /^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(s) &&
+    s.length <= 800000;
+}
+
+// Az adott kapcsolat az aktív (kamerát adó) játékos-e?
+function isActiveMember(room, ws) {
+  if (!room || !ws || !ws.user) return false;
+  const m = room.members.get(ws.user.name);
+  return !!(m && m.ws === ws && m.device === "phone" && m.category === "Játékosok");
+}
+
+// Játék leállítása + mindenki értesítése
+function stopGame(room, reason) {
+  if (!room || !room.inGame) return;
+  room.inGame = false;
+  broadcastRoom(room, "game-stopped", { reason: reason || "stopped" });
 }
 
 function clientIp(req) {
@@ -81,6 +160,15 @@ function clientIp(req) {
 
 function isOnline(m) {
   return !!(m.ws && m.ws.readyState === 1);
+}
+
+// Egy adott fiókhoz tartozó összes nyitott kapcsolat (PC + telefon is lehet)
+function socketsOf(name) {
+  const out = [];
+  for (const s of sockets) {
+    if (s.readyState === 1 && s.user && s.user.name === name) out.push(s);
+  }
+  return out;
 }
 
 function activePlayer(room) {
@@ -121,8 +209,7 @@ function pushRoomList(ws) {
 }
 
 function pushRoomListToOwner(room) {
-  const ows = online.get(room.owner);
-  if (ows) pushRoomList(ows);
+  for (const ows of socketsOf(room.owner)) pushRoomList(ows);
 }
 
 // Telefon automatikus visszatétele a szobájába (örökös tagság)
@@ -215,6 +302,7 @@ wss.on("connection", (ws, req) => {
   ws.ip = clientIp(req);
   ws.user = null;
   ws.roomCode = null;
+  sockets.add(ws);
 
   ws.on("message", async (raw) => {
     let data;
@@ -250,26 +338,27 @@ wss.on("connection", (ws, req) => {
         if (name.length < 3 || name.length > 15) {
           return send(ws, { type: "register-error", payload: "A név 3–15 karakter legyen (betű, szám, _)." });
         }
-        if (pass.length < 3) {
-          return send(ws, { type: "register-error", payload: "A jelszó min. 3 karakter legyen." });
+        if (pass.length < 3 || pass.length > 64) {
+          return send(ws, { type: "register-error", payload: "A jelszó 3–64 karakter legyen." });
         }
         if (accounts.has(name)) {
           return send(ws, { type: "register-error", payload: "Ez a név már foglalt." });
         }
+        const storedPass = makeStoredPass(pass);
         if (useRedis) {
           try {
             const existing = await rdb(["GET", "account:" + name]);
             if (existing !== null && existing !== undefined) {
               return send(ws, { type: "register-error", payload: "Ez a név már foglalt." });
             }
-            await rdb(["SET", "account:" + name, pass]);
+            await rdb(["SET", "account:" + name, storedPass]);
           } catch (e) {}
         }
-        accounts.set(name, pass);
+        accounts.set(name, storedPass);
         const token = crypto.randomUUID();
         tokens.set(token, name);
         if (useRedis) { try { await rdb(["SET", "token:" + token, name]); } catch (e) {} }
-        online.set(name, ws);
+
         ws.user = { name, device: (data.payload && data.payload.device) || "pc" };
         send(ws, { type: "register-ok", payload: { name, token } });
         if (ws.user.device === "phone") autoRejoin(ws);
@@ -278,7 +367,7 @@ wss.on("connection", (ws, req) => {
       }
 
       case "login": {
-        const name = normName(data.payload && data.payload.name);
+        let name = normName(data.payload && data.payload.name);
         const pass = String((data.payload && data.payload.pass) || "");
         let stored = accounts.get(name);
         if (stored === undefined && useRedis) {
@@ -287,13 +376,33 @@ wss.on("connection", (ws, req) => {
             if (stored) accounts.set(name, stored);
           } catch (e) {}
         }
-        if (!stored || stored !== pass) {
+        // Régi fiók ékezet-lecsupaszított névvel (pl. BÉLA -> BLA)
+        if (!stored) {
+          const legacy = normNameLegacy(data.payload && data.payload.name);
+          if (legacy && legacy !== name) {
+            let legacyStored = accounts.get(legacy);
+            if (legacyStored === undefined && useRedis) {
+              try {
+                legacyStored = await rdb(["GET", "account:" + legacy]);
+                if (legacyStored) accounts.set(legacy, legacyStored);
+              } catch (e) {}
+            }
+            if (legacyStored) { name = legacy; stored = legacyStored; }
+          }
+        }
+        if (!verifyPass(stored, pass)) {
           return send(ws, { type: "login-error", payload: "Hibás név vagy jelszó." });
+        }
+        // Régi, titkosítatlan jelszó -> áttitkosítás
+        if (stored && !isHashedPass(stored)) {
+          const upgraded = makeStoredPass(pass);
+          accounts.set(name, upgraded);
+          if (useRedis) { try { await rdb(["SET", "account:" + name, upgraded]); } catch (e) {} }
         }
         const token = crypto.randomUUID();
         tokens.set(token, name);
         if (useRedis) { try { await rdb(["SET", "token:" + token, name]); } catch (e) {} }
-        online.set(name, ws);
+
         ws.user = { name, device: (data.payload && data.payload.device) || "pc" };
         send(ws, { type: "login-ok", payload: { name, token } });
         if (ws.user.device === "phone") autoRejoin(ws);
@@ -313,7 +422,7 @@ wss.on("connection", (ws, req) => {
         if (!name) {
           return send(ws, { type: "auth-error" });
         }
-        online.set(name, ws);
+
         ws.user = { name, device: (data.payload && data.payload.device) || "pc" };
         send(ws, { type: "auth-ok", payload: { name } });
         if (ws.user.device === "phone") autoRejoin(ws);
@@ -324,14 +433,20 @@ wss.on("connection", (ws, req) => {
       // ---------- SZOBÁK ----------
       case "create-room": {
         if (!ws.user) return send(ws, { type: "room-error", payload: "Előbb jelentkezz be." });
-        const code = String((data.payload && data.payload.code) || "").trim().toUpperCase().replace(/[^A-Z]/g, "");
+        const code = normCode(data.payload && data.payload.code);
         const pass = String((data.payload && data.payload.pass) || "");
         const type = (data.payload && data.payload.type) === "lan" ? "lan" : "net";
         if (code.length < 5) {
           return send(ws, { type: "room-error", payload: "A kód min. 5 betű legyen (angol abc)." });
         }
+        if (code.length > 16) {
+          return send(ws, { type: "room-error", payload: "A kód legfeljebb 16 betű lehet." });
+        }
         if (!/^[0-9]{3,}$/.test(pass)) {
           return send(ws, { type: "room-error", payload: "A jelszó min. 3 szám legyen, csak számok." });
+        }
+        if (pass.length > 32) {
+          return send(ws, { type: "room-error", payload: "A jelszó legfeljebb 32 szám lehet." });
         }
         if (rooms.has(code)) {
           return send(ws, { type: "room-error", payload: "Ez a kód már foglalt, válassz másikat." });
@@ -355,6 +470,7 @@ wss.on("connection", (ws, req) => {
         persistRoom(room);
         ws.roomCode = code;
         send(ws, { type: "room-created", payload: { code, type } });
+        broadcastRoom(room, "room-state", roomState(room));
         pushRoomList(ws);
         break;
       }
@@ -362,7 +478,7 @@ wss.on("connection", (ws, req) => {
       // Tulaj belép a saját szobájába (dashboardról)
       case "enter-room": {
         if (!ws.user) return;
-        const code = String((data.payload && data.payload.code) || "").toUpperCase();
+        const code = normCode(data.payload && data.payload.code);
         const room = rooms.get(code);
         if (!room || room.owner !== ws.user.name) {
           return send(ws, { type: "room-error", payload: "Ez nem a te szobád." });
@@ -370,11 +486,16 @@ wss.on("connection", (ws, req) => {
         // ha eddig máshol voltunk, leválunk
         if (ws.roomCode && ws.roomCode !== code) {
           const old = rooms.get(ws.roomCode);
-          if (old) detachFromRoom(old, ws);
+          if (old) {
+            if (old.inGame && (old.adminWs === ws || isActiveMember(old, ws))) stopGame(old, "left");
+            detachFromRoom(old, ws);
+            broadcastRoom(old, "room-state", roomState(old));
+          }
         }
         room.adminWs = ws;
         const m = room.members.get(ws.user.name);
         if (m) m.ws = ws;
+        else room.members.set(ws.user.name, { ws, device: ws.user.device, category: "Játékosok" });
         ws.roomCode = code;
         send(ws, { type: "room-ok", payload: { code, type: room.type } });
         broadcastRoom(room, "room-state", roomState(room));
@@ -386,10 +507,9 @@ wss.on("connection", (ws, req) => {
         if (!ws.roomCode) return;
         const room = rooms.get(ws.roomCode);
         if (room) {
-          if (room.inGame) {
-            room.inGame = false;
-            broadcastRoom(room, "game-stopped", { reason: "left" });
-          }
+          const wasActive = isActiveMember(room, ws);
+          const wasAdmin = room.adminWs === ws;
+          if (room.inGame && (wasActive || wasAdmin)) stopGame(room, "left");
           if (room.owner === ws.user.name) {
             // tulaj: csak leválik, a szoba megmarad a dashboardon
             detachFromRoom(room, ws);
@@ -409,7 +529,7 @@ wss.on("connection", (ws, req) => {
       // Szoba zárolása (csak tulaj)
       case "lock-room": {
         if (!ws.user) return;
-        const code = String((data.payload && data.payload.code) || "").toUpperCase();
+        const code = normCode(data.payload && data.payload.code);
         const room = rooms.get(code);
         if (!room || room.owner !== ws.user.name) return;
         room.locked = !!(data.payload && data.payload.locked);
@@ -422,19 +542,18 @@ wss.on("connection", (ws, req) => {
       // Szoba kép feltöltése (csak tulaj)
       case "set-room-image": {
         if (!ws.user) return;
-        const code = String((data.payload && data.payload.code) || "").toUpperCase();
+        const code = normCode(data.payload && data.payload.code);
         const room = rooms.get(code);
         if (!room || room.owner !== ws.user.name) {
           return send(ws, { type: "edit-error", payload: "Ez nem a te szobád." });
         }
         const image = data.payload && data.payload.image;
-        if (typeof image === "string" && image.length > 0) {
-          if (image.length > 800000) {
-            return send(ws, { type: "edit-error", payload: "A kép túl nagy." });
-          }
-          room.image = image;
-        } else {
+        if (image === null || image === undefined || image === "") {
           room.image = null;
+        } else if (!isValidImage(image)) {
+          return send(ws, { type: "edit-error", payload: "Érvénytelen kép." });
+        } else {
+          room.image = image;
         }
         persistRoom(room);
         broadcastRoom(room, "room-state", roomState(room));
@@ -445,18 +564,24 @@ wss.on("connection", (ws, req) => {
       // Szoba szerkesztése: átnevezés + jelszó csere (csak tulaj)
       case "edit-room": {
         if (!ws.user) return;
-        const code = String((data.payload && data.payload.code) || "").toUpperCase();
+        const code = normCode(data.payload && data.payload.code);
         const room = rooms.get(code);
         if (!room || room.owner !== ws.user.name) {
           return send(ws, { type: "edit-error", payload: "Ez nem a te szobád." });
         }
-        const newCode = String((data.payload && data.payload.newCode) || "").trim().toUpperCase().replace(/[^A-Z]/g, "");
+        const newCode = normCode(data.payload && data.payload.newCode);
         const newPass = String((data.payload && data.payload.newPass) || "");
         if (newCode.length < 5) {
           return send(ws, { type: "edit-error", payload: "A kód min. 5 betű legyen (angol abc)." });
         }
+        if (newCode.length > 16) {
+          return send(ws, { type: "edit-error", payload: "A kód legfeljebb 16 betű lehet." });
+        }
         if (!/^[0-9]{3,}$/.test(newPass)) {
           return send(ws, { type: "edit-error", payload: "A jelszó min. 3 szám legyen, csak számok." });
+        }
+        if (newPass.length > 32) {
+          return send(ws, { type: "edit-error", payload: "A jelszó legfeljebb 32 szám lehet." });
         }
         if (newCode !== code) {
           if (rooms.has(newCode)) {
@@ -481,12 +606,16 @@ wss.on("connection", (ws, req) => {
       // Szoba törlése (csak tulaj)
       case "delete-room": {
         if (!ws.user) return;
-        const code = String((data.payload && data.payload.code) || "").toUpperCase();
+        const code = normCode(data.payload && data.payload.code);
         const room = rooms.get(code);
         if (!room || room.owner !== ws.user.name) return;
         for (const [, m] of room.members) {
-          if (isOnline(m) && m.ws !== ws) send(m.ws, { type: "room-deleted" });
+          if (m.ws) {
+            if (m.ws !== ws) send(m.ws, { type: "room-deleted" });
+            m.ws.roomCode = null;
+          }
         }
+        room.inGame = false;
         if (ws.roomCode === code) ws.roomCode = null;
         rooms.delete(code);
         unpersistRoom(code);
@@ -496,28 +625,39 @@ wss.on("connection", (ws, req) => {
 
       case "join-room": {
         if (!ws.user) return send(ws, { type: "room-error", payload: "Előbb jelentkezz be." });
-        const code = String((data.payload && data.payload.code) || "").trim().toUpperCase().replace(/[^A-Z]/g, "");
+        const code = normCode(data.payload && data.payload.code);
         const pass = String((data.payload && data.payload.pass) || "");
         const room = rooms.get(code);
         if (!room) return send(ws, { type: "room-error", payload: "Nincs ilyen szoba." });
         if (room.locked) return send(ws, { type: "room-error", payload: "A szoba zárva van." });
         if (room.pass && room.pass !== pass) return send(ws, { type: "room-error", payload: "Hibás jelszó." });
-        // ha máshol voltunk, átmozgatunk
+
+        // ha máshol voltunk, átmozgatunk (és ha ott épp játék ment, leállítjuk)
         if (ws.roomCode && ws.roomCode !== code) {
           const old = rooms.get(ws.roomCode);
           if (old) {
+            if (old.inGame && isActiveMember(old, ws)) stopGame(old, "left");
             old.members.delete(ws.user.name);
+            persistRoom(old);
             broadcastRoom(old, "room-state", roomState(old));
             pushRoomListToOwner(old);
           }
         }
+
+        const existing = room.members.get(ws.user.name);
         let category = "Nézők";
-        if (ws.user.device === "phone" && !activePlayer(room)) category = "Játékosok";
+        if (ws.user.device === "phone") {
+          const active = activePlayer(room);
+          if (!active || active === ws.user.name) category = "Játékosok";
+        } else if (existing) {
+          category = existing.category;
+        }
         room.members.set(ws.user.name, { ws, device: ws.user.device, category });
         persistRoom(room);
         ws.roomCode = code;
         send(ws, { type: "room-ok", payload: { code, type: room.type } });
         broadcastRoom(room, "room-state", roomState(room));
+        if (room.inGame) send(ws, { type: "game-started", payload: { activePlayer: activePlayer(room) } });
         pushRoomListToOwner(room);
         break;
       }
@@ -530,17 +670,23 @@ wss.on("connection", (ws, req) => {
         if (room.locked) return send(ws, { type: "invite-error", payload: "A szoba zárva van." });
         const targetName = normName(data.payload && data.payload.name);
         if (!targetName) return send(ws, { type: "invite-error", payload: "Adj meg nevet." });
-        const targetWs = online.get(targetName);
-        if (!targetWs || targetWs.readyState !== 1) {
+        const targets = socketsOf(targetName);
+        if (!targets.length) {
           return send(ws, { type: "invite-error", payload: "Nincs online ilyen játékos." });
         }
         if (room.members.has(targetName)) {
           return send(ws, { type: "invite-error", payload: "Ez a játékos már a szobában van." });
         }
-        if (room.type === "lan" && targetWs.ip !== room.adminIp) {
-          return send(ws, { type: "invite-error", payload: "Ez a játékos nem a LAN-odon van." });
+        let deliver = targets;
+        if (room.type === "lan") {
+          deliver = targets.filter((t) => t.ip === room.adminIp);
+          if (!deliver.length) {
+            return send(ws, { type: "invite-error", payload: "Ez a játékos nem a LAN-odon van." });
+          }
         }
-        send(targetWs, { type: "invite", payload: { roomCode: room.code, from: ws.user.name, type: room.type } });
+        for (const tw of deliver) {
+          send(tw, { type: "invite", payload: { roomCode: room.code, from: ws.user.name, type: room.type } });
+        }
         send(ws, { type: "invite-sent", payload: { name: targetName } });
         break;
       }
@@ -548,11 +694,32 @@ wss.on("connection", (ws, req) => {
       // Meghívás elfogadása
       case "invite-accept": {
         if (!ws.user) return;
-        const code = String((data.payload && data.payload.roomCode) || "").toUpperCase();
+        const code = normCode(data.payload && data.payload.roomCode);
         const room = rooms.get(code);
         if (!room) return send(ws, { type: "room-error", payload: "A szoba már nem létezik." });
         if (room.locked) return send(ws, { type: "room-error", payload: "A szoba zárva van." });
-        if (room.members.has(ws.user.name)) return;
+
+        // Ha egy másik szobában voltunk, onnan kilépünk
+        if (ws.roomCode && ws.roomCode !== code) {
+          const old = rooms.get(ws.roomCode);
+          if (old) {
+            if (old.inGame && isActiveMember(old, ws)) stopGame(old, "left");
+            old.members.delete(ws.user.name);
+            persistRoom(old);
+            broadcastRoom(old, "room-state", roomState(old));
+            pushRoomListToOwner(old);
+          }
+        }
+
+        const existing = room.members.get(ws.user.name);
+        if (existing) {
+          existing.ws = ws;
+          ws.roomCode = code;
+          send(ws, { type: "room-ok", payload: { code, type: room.type } });
+          broadcastRoom(room, "room-state", roomState(room));
+          if (room.inGame) send(ws, { type: "game-started", payload: { activePlayer: activePlayer(room) } });
+          return;
+        }
         let category = "Nézők";
         if (ws.user.device === "phone" && !activePlayer(room)) category = "Játékosok";
         room.members.set(ws.user.name, { ws, device: ws.user.device, category });
@@ -560,6 +727,7 @@ wss.on("connection", (ws, req) => {
         ws.roomCode = code;
         send(ws, { type: "room-ok", payload: { code, type: room.type } });
         broadcastRoom(room, "room-state", roomState(room));
+        if (room.inGame) send(ws, { type: "game-started", payload: { activePlayer: activePlayer(room) } });
         pushRoomListToOwner(room);
         break;
       }
@@ -573,7 +741,9 @@ wss.on("connection", (ws, req) => {
         const category = (data.payload && data.payload.category) === "Nézők" ? "Nézők" : "Játékosok";
         const m = room.members.get(name);
         if (!m) return;
+        const wasActive = m.device === "phone" && m.category === "Játékosok";
         m.category = category;
+        if (room.inGame && wasActive && category !== "Játékosok") stopGame(room, "moved");
         persistRoom(room);
         broadcastRoom(room, "room-state", roomState(room));
         break;
@@ -588,8 +758,13 @@ wss.on("connection", (ws, req) => {
         const m = room.members.get(name);
         if (!m) return send(ws, { type: "invite-error", payload: "Nincs ilyen tag a szobában." });
         if (name === ws.user.name) return send(ws, { type: "invite-error", payload: "Magadat nem rúghatod ki." });
-        send(m.ws, { type: "kicked" });
+        const wasActive = m.device === "phone" && m.category === "Játékosok";
+        if (m.ws) {
+          send(m.ws, { type: "kicked" });
+          m.ws.roomCode = null;
+        }
         room.members.delete(name);
+        if (room.inGame && wasActive) stopGame(room, "kicked");
         persistRoom(room);
         broadcastRoom(room, "room-state", roomState(room));
         pushRoomListToOwner(room);
@@ -605,6 +780,16 @@ wss.on("connection", (ws, req) => {
         if (!active) return send(ws, { type: "room-error", payload: "Nincs elérhető játékos a szobában." });
         room.inGame = true;
         broadcastRoom(room, "game-started", { activePlayer: active });
+        break;
+      }
+
+      // Játék leállítása (az admin vagy az aktív játékos kérheti)
+      case "stop-game": {
+        if (!ws.user || !ws.roomCode) return;
+        const room = rooms.get(ws.roomCode);
+        if (!room) return;
+        if (room.adminWs !== ws && !isActiveMember(room, ws)) return;
+        stopGame(room, "stopped");
         break;
       }
 
@@ -641,24 +826,24 @@ wss.on("connection", (ws, req) => {
   });
 
   ws.on("close", () => {
-    if (ws.user) {
-      if (online.get(ws.user.name) === ws) online.delete(ws.user.name);
-    }
+    sockets.delete(ws);
     // Leválás minden szobáról (a szobák megmaradnak!)
-    for (const [code, room] of rooms) {
+    for (const [, room] of rooms) {
       let touched = false;
-      if (room.adminWs === ws) {
+      const wasAdmin = room.adminWs === ws;
+      const member = ws.user ? room.members.get(ws.user.name) : null;
+      const wasActive = !!(member && member.ws === ws && member.device === "phone" && member.category === "Játékosok");
+
+      if (wasAdmin) {
         room.adminWs = null;
-        if (room.inGame) {
-          room.inGame = false;
-          broadcastRoom(room, "game-stopped", { reason: "admin-left" });
-        }
         touched = true;
       }
-      const m = room.members.get(ws.user ? ws.user.name : "");
-      if (m && m.ws === ws) {
-        m.ws = null;
+      if (member && member.ws === ws) {
+        member.ws = null;
         touched = true;
+      }
+      if (room.inGame && (wasAdmin || wasActive)) {
+        stopGame(room, wasAdmin ? "admin-left" : "player-left");
       }
       if (touched) {
         broadcastRoom(room, "room-state", roomState(room));
