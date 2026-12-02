@@ -259,6 +259,7 @@
         <div style="display:flex; align-items:center; gap:12px">
           <div id="editImgPreview" style="width:56px;height:56px;border-radius:8px;background-color:var(--panel-2);border:1px solid var(--line);background-size:cover;background-position:center;flex-shrink:0"></div>
           <button class="btn ghost slim" id="editImgBtn" style="width:auto; margin:0">Kép feltöltése</button>
+          <button class="btn ghost slim" id="editImgClearBtn" style="width:auto; margin:0">Kép törlése</button>
           <input type="file" id="editImgFile" accept="image/*" style="display:none" />
         </div>
       </div>
@@ -396,7 +397,7 @@
       d.textContent = "HIBA: " + (e.reason && e.reason.message ? e.reason.message : e.reason);
       document.body.appendChild(d);
     });
-    const VER = "v8";
+    const VER = "v9";
     const vd = document.createElement("div");
     vd.style.cssText = "position:fixed;bottom:2px;right:6px;font-size:9px;color:#555;z-index:99;";
     vd.textContent = VER;
@@ -463,7 +464,9 @@
         nameMin3: "A név min. 3 karakter.", passMin3: "A jelszó min. 3 karakter.",
         giveName: "Adj meg nevet.",
         editRoom: "Szoba szerkesztése", save: "Mentés", cancel: "Mégse", saving: "Mentés...",
-        roomImage: "Szoba képe", uploadImage: "Kép feltöltése", imgError: "A képet nem sikerült betölteni."
+        roomImage: "Szoba képe", uploadImage: "Kép feltöltése", removeImage: "Kép törlése", imgError: "A képet nem sikerült betölteni.",
+        phoneLabel: "Telefon", pcLabel: "PC", you: "te",
+        confirmDelete: "Biztosan törlöd a szobát? Ez nem visszavonható."
       },
       en: {
         welcome: "Welcome", createAccount: "Create account", login: "Log in",
@@ -495,7 +498,9 @@
         nameMin3: "Name must be at least 3 characters.", passMin3: "Password must be at least 3 characters.",
         giveName: "Enter a name.",
         editRoom: "Edit room", save: "Save", cancel: "Cancel", saving: "Saving...",
-        roomImage: "Room image", uploadImage: "Upload image", imgError: "Could not load the image."
+        roomImage: "Room image", uploadImage: "Upload image", removeImage: "Remove image", imgError: "Could not load the image.",
+        phoneLabel: "Phone", pcLabel: "PC", you: "you",
+        confirmDelete: "Delete this room? This cannot be undone."
       }
     };
     let lang = localStorage.getItem("rfp_lang") || "hu";
@@ -526,7 +531,11 @@
       "Nincs elérhető játékos a szobában.": "No available player in the room.",
       "Csak a szoba adminja rúghat ki.": "Only the room admin can kick.",
       "A szoba már nem létezik.": "The room no longer exists.",
-      "Már egy szobában vagy.": "You are already in a room."
+      "Már egy szobában vagy.": "You are already in a room.",
+      "A jelszó 3–64 karakter legyen.": "Password must be 3–64 characters.",
+      "A kód legfeljebb 16 betű lehet.": "Room code can be at most 16 letters.",
+      "A jelszó legfeljebb 32 szám lehet.": "Room password can be at most 32 digits.",
+      "Érvénytelen kép.": "Invalid image."
     };
     function trMsg(s) { return lang === "en" && MSG_TR[s] ? MSG_TR[s] : s; }
 
@@ -574,6 +583,7 @@
       $("editTitle").textContent = t("editRoom");
       $("editImgLabel").textContent = t("roomImage");
       $("editImgBtn").textContent = t("uploadImage");
+      $("editImgClearBtn").textContent = t("removeImage");
       $("editCodeLabel").textContent = t("roomCode");
       $("editCodeHint").textContent = t("codeHint");
       $("editPassLabel").textContent = t("password");
@@ -668,14 +678,16 @@
           break;
         }
         case "room-error": {
-          if (ws.roomCode) {
-            // szobán belüli hiba (pl. nincs játékos)
+          const msg = trMsg(data.payload);
+          if ($("lobbyScreen").classList.contains("active")) {
             $("inviteMsg").className = "msg err";
-            $("inviteMsg").textContent = trMsg(data.payload);
-          } else {
-            showScreen("netScreen");
+            $("inviteMsg").textContent = msg;
+          } else if ($("netScreen").classList.contains("active")) {
             $("netMsg").className = "msg err";
-            $("netMsg").textContent = trMsg(data.payload);
+            $("netMsg").textContent = msg;
+          } else {
+            $("dashMsg").className = "msg err";
+            $("dashMsg").textContent = msg;
           }
           break;
         }
@@ -695,6 +707,7 @@
           break;
         }
         case "signal": {
+          if (!inGame) return;
           const s = data.payload;
           if (s.to !== "pc") return;
           if (s.sdp && s.sdp.type === "offer") handleOffer(s.sdp);
@@ -706,11 +719,17 @@
           break;
         }
         case "kicked": {
-          ws.roomCode = null;
-          gameEl.style.display = "none";
-          inGame = false;
+          roomCode = null;
+          leaveGameLocal();
           $("greetName").textContent = t("kicked");
           showScreen("mainScreen");
+          break;
+        }
+        case "room-renamed": {
+          if (roomCode && roomCode === data.payload.oldCode) {
+            roomCode = data.payload.newCode;
+            $("roomCodeChip").textContent = "SZ#" + roomCode;
+          }
           break;
         }
         case "room-edited": {
@@ -739,18 +758,14 @@
           break;
         }
         case "room-deleted": {
-          ws.roomCode = null;
           roomCode = null;
+          leaveGameLocal();
           showScreen("mainScreen");
           $("dashMsg").textContent = t("roomDeleted");
           break;
         }
         case "game-stopped": {
-          if (rtc) { try { rtc.close(); } catch (e) {} }
-          remoteVideo.srcObject = null;
-          for (const k in held) held[k] = false;
-          gameEl.style.display = "none";
-          inGame = false;
+          leaveGameLocal();
           if (roomCode) showScreen("lobbyScreen");
           else showScreen("mainScreen");
           break;
@@ -789,6 +804,7 @@
         if (eb) eb.addEventListener("click", (e) => { e.stopPropagation(); openEditRoom(r.code); });
         row.insertBefore(tile, $("addRoomTile"));
       }
+      $("dashMsg").className = "msg";
       $("dashMsg").textContent = myRooms.length === 0
         ? t("dashHint0")
         : t("dashHint");
@@ -829,6 +845,12 @@
     }
 
     $("editImgBtn").addEventListener("click", () => $("editImgFile").click());
+    $("editImgClearBtn").addEventListener("click", () => {
+      if (!editingRoom) return;
+      $("editImgPreview").style.backgroundImage = "none";
+      $("editImgFile").value = "";
+      send({ type: "set-room-image", payload: { code: editingRoom, image: null } });
+    });
     $("editImgFile").addEventListener("change", (e) => {
       const file = e.target.files && e.target.files[0];
       if (!file || !editingRoom) return;
@@ -858,6 +880,7 @@
       editingRoom = null;
     });
     $("editDeleteBtn").addEventListener("click", () => {
+      if (!confirm(t("confirmDelete"))) return;
       send({ type: "delete-room", payload: { code: editingRoom } });
       $("editPopup").classList.remove("show");
       editingRoom = null;
@@ -917,7 +940,7 @@
     const ICON_PC = '<svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="1"/><path d="M8 20h8M12 16v4"/></svg>';
     const ICON_PHONE = '<svg viewBox="0 0 24 24"><rect x="7" y="2" width="10" height="20" rx="2"/><path d="M11 18h2"/></svg>';
     const DEVICE_ICON = { pc: ICON_PC, phone: ICON_PHONE };
-    const DEVICE_LABEL = { pc: "PC", phone: "Telefon" };
+    const DEVICE_LABEL = { pc: "pcLabel", phone: "phoneLabel" };
 
     function memberRow(m) {
       const div = document.createElement("div");
@@ -925,7 +948,7 @@
       div.innerHTML = `
         <span class="m-dev">${DEVICE_ICON[m.device] || ICON_PC}</span>
         <span class="m-name">${m.name}</span>
-        <span class="m-tag">${DEVICE_LABEL[m.device] || "PC"}${m.name === (me && me.name) ? " • te" : ""}</span>`;
+        <span class="m-tag">${t(DEVICE_LABEL[m.device] || "pcLabel")}${m.name === (me && me.name) ? " • " + t("you") : ""}</span>`;
       if (m.name !== (me && me.name)) {
         const kickBtn = document.createElement("span");
         kickBtn.className = "m-kick";
@@ -936,12 +959,12 @@
           send({ type: "kick", payload: { name: m.name } });
         });
         div.appendChild(kickBtn);
+        div.addEventListener("click", () => {
+          // Admin: kattintásra áthelyezzük a másik kategóriába
+          const newCat = m.category === "Játékosok" ? "Nézők" : "Játékosok";
+          send({ type: "move-member", payload: { name: m.name, category: newCat } });
+        });
       }
-      div.addEventListener("click", () => {
-        // Admin: kattintásra áthelyezzük a másik kategóriába
-        const newCat = m.category === "Játékosok" ? "Nézők" : "Játékosok";
-        send({ type: "move-member", payload: { name: m.name, category: newCat } });
-      });
       return div;
     }
 
@@ -995,6 +1018,7 @@
     });
     $("deleteRoomBtn").addEventListener("click", () => {
       if (!roomCode) return;
+      if (!confirm(t("confirmDelete"))) return;
       send({ type: "delete-room", payload: { code: roomCode } });
       roomCode = null;
       showScreen("mainScreen");
@@ -1009,27 +1033,60 @@
     let inGame = false;
     const gameEl = $("game");
     const remoteVideo = $("remote");
+
+    // Képernyő-ébrentartás játék közben (ne aludjon el a gép)
+    let wakeLock = null;
+    async function requestWakeLock() {
+      try {
+        if ("wakeLock" in navigator && !wakeLock) {
+          wakeLock = await navigator.wakeLock.request("screen");
+          wakeLock.addEventListener("release", () => { wakeLock = null; });
+        }
+      } catch (e) {}
+    }
+    function releaseWakeLock() {
+      try { if (wakeLock) wakeLock.release(); } catch (e) {}
+      wakeLock = null;
+    }
+
+    // Teljes helyi takarítás játék után (WebRTC, kamera, input, pointer lock)
+    function leaveGameLocal() {
+      if (document.pointerLockElement) { try { document.exitPointerLock(); } catch (e) {} }
+      if (rtc) { try { rtc.close(); } catch (e) {} rtc = null; }
+      dataChannel = null;
+      pendingIce = [];
+      remoteVideo.srcObject = null;
+      for (const k in held) held[k] = false;
+      for (const k in toggles) toggles[k] = false;
+      mouse.LMB = false; mouse.RMB = false;
+      frameDx = 0; frameDy = 0;
+      gameEl.style.display = "none";
+      inGame = false;
+      releaseWakeLock();
+    }
+
     function showGame() {
       document.querySelectorAll(".screen").forEach((s) => s.classList.remove("active"));
+      remoteVideo.srcObject = null;
+      for (const k in held) held[k] = false;
+      for (const k in toggles) toggles[k] = false;
+      mouse.LMB = false; mouse.RMB = false;
+      frameDx = 0; frameDy = 0;
+      refreshToggles();
       newRtc();
       $("lockOverlay").classList.remove("hidden");
-      $("connText").textContent = "Kapcsolódás";
+      $("connText").textContent = t("connecting");
       $("ledConn").classList.remove("on");
       gameEl.style.display = "block";
       inGame = true;
+      requestWakeLock();
     }
 
     // Játék -> Főmenü gomb
     $("gameBackBtn").addEventListener("click", () => {
-      if (document.pointerLockElement) document.exitPointerLock();
       send({ type: "leave-room" });
-      if (rtc) { try { rtc.close(); } catch (e) {} }
-      remoteVideo.srcObject = null;
-      for (const k in held) held[k] = false;
-      mouse.LMB = false; mouse.RMB = false;
       roomCode = null;
-      gameEl.style.display = "none";
-      inGame = false;
+      leaveGameLocal();
       showScreen("mainScreen");
     });
 
@@ -1050,9 +1107,16 @@
           { urls: "turn:openrelay.metered.ca:443?transport=tcp", username: "openrelayproject", credential: "openrelayproject" }
         ]
       });
-      rtc.onconnectionstatechange = () => { $("connText").textContent = "WebRTC: " + rtc.connectionState; };
+      rtc.onconnectionstatechange = () => {
+        const st = rtc.connectionState;
+        $("connText").textContent = st === "connected" ? t("connected")
+          : st === "connecting" ? t("connecting")
+          : "WebRTC: " + st;
+        $("ledConn").classList.toggle("on", st === "connected");
+      };
       rtc.ontrack = (e) => {
-        remoteVideo.srcObject = e.streams[0];
+        remoteVideo.srcObject = e.streams[0] || new MediaStream([e.track]);
+        remoteVideo.play().catch(() => {});
         // Késleltetés minimalizálása a vevő oldalon (jitter buffer)
         try {
           if (e.receiver && "playoutDelayHint" in e.receiver) e.receiver.playoutDelayHint = 0;
@@ -1069,6 +1133,7 @@
     }
 
     async function handleOffer(offer) {
+      if (!inGame) return;
       if (!rtc) newRtc();
       try {
         await rtc.setRemoteDescription(offer);
