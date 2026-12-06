@@ -156,12 +156,25 @@
       cursor: pointer; overflow: hidden; padding: 0 9px;
       transition: width .18s ease, border-color .15s ease, box-shadow .15s ease;
     }
-    .room-tile:hover { width: 236px; border-color: var(--line-bright); box-shadow: 0 0 18px rgba(255,255,255,.06); }
-    .room-tile .rt-letter { font-size: 28px; font-weight: 800; letter-spacing: 1px; flex-shrink: 0; }
-    .room-tile .rt-img { width: 54px; height: 54px; border-radius: 9px; background-size: cover; background-position: center; flex-shrink: 0; border: 1px solid var(--line); }
-    .room-tile .rt-info { opacity: 0; width: 140px; text-align: left; transition: opacity .18s ease .05s; white-space: nowrap; overflow: hidden; }
+    .room-tile:hover { width: 248px; border-color: var(--line-bright); box-shadow: 0 0 18px rgba(255,255,255,.06); }
+    /* A csempe összecsukott állapotában a betű/kép pontosan középen legyen. */
+    .room-tile .rt-letter {
+      font-size: 28px; font-weight: 800; letter-spacing: 1px;
+      flex: 0 0 56px; text-align: center;
+    }
+    .room-tile .rt-img {
+      width: 54px; height: 54px; border-radius: 9px; background-size: cover;
+      background-position: center; flex: 0 0 54px; margin: 0 1px;
+      border: 1px solid var(--line);
+    }
+    /* A rejtett info ne foglaljon helyet: így a betű / kép / + pontosan középen van. */
+    .room-tile .rt-info {
+      position: absolute; left: 78px; top: 50%; transform: translateY(-50%);
+      width: 158px; text-align: left; white-space: nowrap; overflow: hidden;
+      opacity: 0; transition: opacity .18s ease .05s;
+    }
     .room-tile:hover .rt-info { opacity: 1; }
-    .room-tile .rt-code { font-size: 15px; font-weight: 700; letter-spacing: 2px; }
+    .room-tile .rt-code { font-size: 15px; font-weight: 700; letter-spacing: 2px; overflow: hidden; text-overflow: ellipsis; }
     .room-tile .rt-meta { font-size: 11px; color: var(--muted); margin-top: 3px; }
     .room-tile .rt-lock {
       position: absolute; top: 6px; right: 8px; font-size: 11px; color: var(--dim);
@@ -187,8 +200,8 @@
     .btn.danger { background: none; border: 1px solid #ff5c5c; color: #ff5c5c; }
     .btn.danger:hover { background: rgba(255,92,92,.12); border-color: #ff8080; box-shadow: none; }
     .room-tile.add { justify-content: center; border-style: dashed; }
-    .room-tile.add:hover { justify-content: flex-start; }
-    .room-tile .rt-plus { font-size: 30px; font-weight: 300; color: var(--dim); flex-shrink: 0; margin-left: 6px; }
+    .room-tile.add:hover { justify-content: center; }
+    .room-tile .rt-plus { font-size: 30px; font-weight: 300; color: var(--dim); flex-shrink: 0; margin-left: 0; line-height: 1; }
     .room-tile.add:hover .rt-plus { color: var(--text); }
 
     /* ===== Beállítások ===== */
