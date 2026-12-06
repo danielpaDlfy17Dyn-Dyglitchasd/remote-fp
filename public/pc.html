@@ -201,8 +201,14 @@
     .btn.danger:hover { background: rgba(255,92,92,.12); border-color: #ff8080; box-shadow: none; }
     .room-tile.add { justify-content: center; border-style: dashed; }
     .room-tile.add:hover { justify-content: center; }
-    .room-tile .rt-plus { font-size: 30px; font-weight: 300; color: var(--dim); flex-shrink: 0; margin-left: 0; line-height: 1; }
-    .room-tile.add:hover .rt-plus { color: var(--text); }
+    .room-tile .rt-plus {
+      font-size: 30px; font-weight: 300; color: var(--dim); flex-shrink: 0;
+      margin-left: 0; line-height: 1;
+      transition: opacity .15s ease, transform .15s ease;
+    }
+    /* Nagyításkor a + elhalványul, hogy ne fusson össze a felirattal. */
+    .room-tile.add:hover .rt-plus { opacity: 0; transform: scale(.75); }
+    .room-tile.add .rt-code { font-size: 13px; letter-spacing: 1px; }
 
     /* ===== Beállítások ===== */
     #settingsBtn {
