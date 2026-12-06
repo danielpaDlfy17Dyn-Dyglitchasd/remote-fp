@@ -2,46 +2,52 @@
 <html lang="hu">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover, interactive-widget=resizes-content" />
   <title>Interaktív App</title>
   <style>
     :root { --bg:#000; --panel:#0a0a0a; --panel-2:#121212; --line:#2a2a2a; --line-bright:#4a4a4a; --text:#fff; --muted:#666; --dim:#999; --glow:rgba(255,255,255,.25); }
     * { margin: 0; padding: 0; box-sizing: border-box; }
     html, body { height: 100%; }
-    body { background: var(--bg); color: var(--text); font-family: "Segoe UI", system-ui, sans-serif; overflow: hidden; }
+    body { background: var(--bg); color: var(--text); font-family: "Segoe UI", system-ui, sans-serif; overflow: hidden; -webkit-text-size-adjust: 100%; -webkit-tap-highlight-color: transparent; }
 
     .screen {
-      min-height: 100vh; min-height: 100dvh;
       height: 100vh; height: 100dvh;
       display: none; flex-direction: column;
-      align-items: center; justify-content: center;
-      padding: max(20px, env(safe-area-inset-top)) 20px max(20px, env(safe-area-inset-bottom));
+      align-items: center; justify-content: flex-start;
+      padding:
+        calc(env(safe-area-inset-top) + clamp(12px, 3.6vw, 24px))
+        clamp(12px, 4vw, 24px)
+        calc(env(safe-area-inset-bottom) + clamp(12px, 3.6vw, 24px));
       background: radial-gradient(120% 120% at 50% 20%, #0a0a0a 0%, #000 70%);
-      position: relative; overflow-y: auto;
+      position: relative; overflow-y: auto; -webkit-overflow-scrolling: touch;
     }
     .screen.active { display: flex; }
-    .screen > .panel, .screen > .brand { flex-shrink: 0; }
+    .screen > .panel, .screen > .brand, .screen > .wait-wrap { flex-shrink: 0; }
+    /* Középre igazítás auto margókkal: ha nem fér el, felülről indul és görgethető. */
+    .screen > .brand { margin-top: auto; }
+    .screen > .panel, .screen > .wait-wrap { margin-bottom: auto; }
+    .screen > .wait-wrap { margin-top: auto; }
 
-    .brand { text-align: center; margin-bottom: 28px; }
-    .brand .fp { font-size: 21px; font-weight: 800; letter-spacing: 3px; }
-    .brand .sub { font-size: 12px; color: var(--dim); letter-spacing: 3px; text-transform: uppercase; margin-top: 6px; }
+    .brand { text-align: center; margin-bottom: clamp(14px, 4vh, 28px); }
+    .brand .fp { font-size: clamp(16px, 5vw, 22px); font-weight: 800; letter-spacing: clamp(1.5px, .7vw, 3px); }
+    .brand .sub { font-size: clamp(10px, 3vw, 12px); color: var(--dim); letter-spacing: clamp(1.5px, .7vw, 3px); text-transform: uppercase; margin-top: clamp(4px, 1vh, 6px); }
 
-    .panel { width: 100%; max-width: 360px; background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 26px; }
-    .panel h2 { font-size: 11px; letter-spacing: 3px; text-transform: uppercase; color: var(--dim); font-weight: 600; margin-bottom: 20px; }
-    .field { margin-bottom: 16px; }
-    .field label { display: block; font-size: 11px; letter-spacing: 2px; text-transform: uppercase; color: var(--muted); margin-bottom: 8px; }
-    .field input { width: 100%; background: var(--panel-2); border: 1px solid var(--line); color: var(--text); padding: 13px 14px; border-radius: 8px; font-size: 17px; outline: none; letter-spacing: 3px; font-family: inherit; }
+    .panel { width: 100%; max-width: 360px; background: var(--panel); border: 1px solid var(--line); border-radius: clamp(10px, 3vw, 14px); padding: clamp(15px, 4.8vw, 26px); }
+    .panel h2 { font-size: 11px; letter-spacing: 3px; text-transform: uppercase; color: var(--dim); font-weight: 600; margin-bottom: clamp(12px, 3vh, 20px); }
+    .field { margin-bottom: clamp(10px, 2.2vh, 16px); }
+    .field label { display: block; font-size: 11px; letter-spacing: 2px; text-transform: uppercase; color: var(--muted); margin-bottom: clamp(5px, 1.2vh, 8px); }
+    .field input { width: 100%; background: var(--panel-2); border: 1px solid var(--line); color: var(--text); padding: clamp(10px, 2.4vh, 13px) 14px; border-radius: 8px; font-size: clamp(16px, 4.5vw, 18px); outline: none; letter-spacing: 3px; font-family: inherit; }
     .field input:focus { border-color: var(--line-bright); }
-    .field .hint { font-size: 11px; color: var(--muted); margin-top: 6px; }
+    .field .hint { font-size: 11px; color: var(--muted); margin-top: clamp(4px, 1vh, 6px); }
 
-    .btn { width: 100%; padding: 15px; border: none; border-radius: 8px; cursor: pointer; font-size: 15px; font-weight: 700; letter-spacing: 3px; text-transform: uppercase; background: var(--text); color: #000; transition: all .15s ease; }
+    .btn { width: 100%; min-height: 46px; padding: clamp(12px, 2.8vh, 15px); border: none; border-radius: 8px; cursor: pointer; font-size: clamp(13px, 3.8vw, 15px); font-weight: 700; letter-spacing: clamp(1.5px, .7vw, 3px); text-transform: uppercase; background: var(--text); color: #000; transition: all .15s ease; }
     .btn.ghost { background: none; border: 1px solid var(--line); color: var(--text); margin-top: 8px; }
-    .btn.big { padding: 18px; font-size: 16px; }
+    .btn.big { min-height: 50px; padding: clamp(14px, 3.4vh, 18px); font-size: clamp(14px, 4.2vw, 16px); }
 
-    .check-row { display: flex; align-items: center; gap: 10px; margin: 4px 0 16px; font-size: 13px; color: var(--muted); }
-    .check-row input { width: 16px; height: 16px; accent-color: #fff; }
+    .check-row { display: flex; align-items: center; gap: 10px; margin: 4px 0 clamp(10px, 2.2vh, 16px); font-size: clamp(11px, 3.4vw, 13px); color: var(--muted); }
+    .check-row input { width: 16px; height: 16px; flex-shrink: 0; accent-color: #fff; }
 
-    .msg { margin-top: 12px; font-size: 13px; min-height: 18px; color: var(--muted); text-align: center; }
+    .msg { margin-top: clamp(8px, 2vh, 12px); font-size: clamp(12px, 3.5vw, 13px); min-height: 18px; color: var(--muted); text-align: center; }
     .msg.err { color: #ff5c5c; }
     .msg.ok { color: #fff; }
 
@@ -51,24 +57,27 @@
     .load-sub { font-size: 13px; color: var(--muted); }
 
     /* ===== Várakozó képernyő ===== */
-    .wait-wrap { width: 100%; max-width: 400px; display: flex; flex-direction: column; gap: 12px; }
+    .wait-wrap { width: 100%; max-width: 400px; display: flex; flex-direction: column; gap: clamp(6px, 1.5vh, 12px); }
     #roomImgWrap { display: none; margin: 0 auto; }
-    #roomImg { width: 76px; height: 76px; border-radius: 14px; background-size: cover; background-position: center; border: 1px solid var(--line); }
-    .wait-title { font-size: 16px; font-weight: 700; letter-spacing: 3px; text-transform: uppercase; color: var(--dim); text-align: center; margin-bottom: 6px; }
+    #roomImg { width: clamp(58px, 20vw, 76px); height: clamp(58px, 20vw, 76px); border-radius: 14px; background-size: cover; background-position: center; border: 1px solid var(--line); }
+    .wait-title { font-size: clamp(13px, 4vw, 16px); font-weight: 700; letter-spacing: clamp(1.5px, .6vw, 3px); text-transform: uppercase; color: var(--dim); text-align: center; margin-bottom: 6px; }
     .cat-title { font-size: 11px; letter-spacing: 3px; text-transform: uppercase; color: var(--muted); font-weight: 700; margin: 8px 0 2px; }
-    .member { display: flex; align-items: center; gap: 10px; background: var(--panel-2); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; }
-    .member .m-dev { display: flex; align-items: center; justify-content: center; width: 26px; height: 26px; border-radius: 6px; background: var(--panel); border: 1px solid var(--line); color: var(--dim); }
+    .member { display: flex; align-items: center; gap: clamp(7px, 2vw, 10px); background: var(--panel-2); border: 1px solid var(--line); border-radius: 10px; padding: clamp(9px, 2vh, 12px) clamp(10px, 3vw, 14px); }
+    .member .m-dev { display: flex; align-items: center; justify-content: center; width: 26px; height: 26px; border-radius: 6px; background: var(--panel); border: 1px solid var(--line); color: var(--dim); flex-shrink: 0; }
     .member .m-dev svg { width: 14px; height: 14px; stroke: currentColor; fill: none; stroke-width: 1.8; }
-    .member .m-name { flex: 1; font-size: 14px; font-weight: 600; }
-    .member .m-tag { font-size: 10px; color: var(--muted); text-transform: uppercase; }
+    .member .m-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: clamp(12px, 3.6vw, 14px); font-weight: 600; }
+    .member .m-tag { font-size: 10px; color: var(--muted); text-transform: uppercase; flex-shrink: 0; }
+
+    #waitBackBtn { top: calc(env(safe-area-inset-top) + 12px); left: calc(env(safe-area-inset-left) + 12px); }
 
     /* ===== Meghívás felugró ===== */
     #invitePopup {
       position: fixed; inset: 0; z-index: 60; display: none;
-      align-items: center; justify-content: center; padding: 24px;
-      background: rgba(0,0,0,.75); backdrop-filter: blur(3px);
+      align-items: center; justify-content: center; padding: clamp(12px, 4vw, 24px);
+      background: rgba(0,0,0,.75); backdrop-filter: blur(3px); overflow-y: auto;
     }
     #invitePopup.show { display: flex; }
+    #invitePopup > .panel { max-height: calc(100dvh - 24px); overflow-y: auto; margin: auto; }
 
     /* ===== Kamera + vezérlőpanel ===== */
     #view { display: none; position: fixed; inset: 0; background: #000; }
@@ -103,24 +112,54 @@
     #gameBackBtn:hover { color: #fff; border-color: rgba(255,255,255,.6); }
 
     #settingsBtn {
-      position: absolute; top: max(18px, env(safe-area-inset-top)); right: max(18px, env(safe-area-inset-right)); z-index: 5; cursor: pointer;
-      width: 42px; height: 42px; display: flex; align-items: center; justify-content: center;
-      font-size: 20px; border-radius: 10px;
+      position: absolute; top: max(clamp(10px, 2vh, 18px), env(safe-area-inset-top)); right: max(clamp(10px, 2vh, 18px), env(safe-area-inset-right)); z-index: 5; cursor: pointer;
+      width: clamp(38px, 11vw, 44px); height: clamp(38px, 11vw, 44px); display: flex; align-items: center; justify-content: center;
+      font-size: clamp(17px, 5vw, 20px); border-radius: 10px;
       background: var(--panel-2); border: 1px solid var(--line); color: var(--dim);
     }
     #settingsPopup {
       position: fixed; inset: 0; z-index: 40; display: none;
-      align-items: center; justify-content: center; padding: 24px;
-      background: rgba(0,0,0,.75); backdrop-filter: blur(3px);
+      align-items: center; justify-content: center; padding: clamp(12px, 4vw, 24px);
+      background: rgba(0,0,0,.75); backdrop-filter: blur(3px); overflow-y: auto;
     }
     #settingsPopup.show { display: flex; }
+    #settingsPopup > .panel { max-height: calc(100dvh - 24px); overflow-y: auto; margin: auto; }
+
+    /* Rövid (fekvő) kijelzőn tömörebb bejelentkező panel, hogy ne kelljen sokáig görgetni. */
+    @media (max-height: 560px) and (orientation: landscape) {
+      .brand { margin-bottom: 6px; }
+      .brand .fp { font-size: 16px; }
+      .brand .sub { display: none; }
+      .panel { padding: 10px 16px; }
+      .panel h2 { margin-bottom: 8px; }
+      .field { margin-bottom: 6px; }
+      .field input { padding: 8px 12px; }
+      .field .hint { display: none; }
+      .check-row { margin: 2px 0 8px; }
+      .btn { min-height: 38px; padding: 8px; }
+      .btn.big { min-height: 42px; padding: 10px; }
+      .msg { margin-top: 4px; min-height: 0; }
+    }
+
+    /* Alacsony álló kijelzőn (pl. 320x480) is elférjen a bejelentkező panel. */
+    @media (max-height: 560px) and (orientation: portrait) {
+      .brand { margin-bottom: 10px; }
+      .panel { padding: 13px 18px; }
+      .panel h2 { margin-bottom: 10px; }
+      .field { margin-bottom: 8px; }
+      .field input { padding: 9px 12px; }
+      .check-row { margin: 2px 0 8px; }
+      .btn { min-height: 44px; padding: 11px; }
+      .btn.big { min-height: 48px; padding: 13px; }
+      .msg { margin-top: 6px; }
+    }
 
     /* ===== Kapcsolat-jelző ===== */
     .conn-badge {
-      position: absolute; top: max(18px, env(safe-area-inset-top)); left: max(18px, env(safe-area-inset-left));
+      position: absolute; top: max(clamp(10px, 2vh, 18px), env(safe-area-inset-top)); left: max(clamp(10px, 2vh, 18px), env(safe-area-inset-left));
       z-index: 5; display: flex; align-items: center; gap: 7px;
-      padding: 7px 12px; border: 1px solid var(--line); border-radius: 20px;
-      background: var(--panel-2); font-size: 10px; letter-spacing: 1.5px;
+      padding: clamp(5px, 1.4vh, 7px) clamp(8px, 3vw, 12px); border: 1px solid var(--line); border-radius: 20px;
+      background: var(--panel-2); font-size: clamp(9px, 2.8vw, 10px); letter-spacing: clamp(1px, .4vw, 1.5px);
       text-transform: uppercase; color: var(--muted);
     }
     .conn-badge::before {
@@ -131,25 +170,91 @@
     .conn-badge.offline { color: #ff5c5c; border-color: rgba(255,92,92,.4); }
     .conn-badge.offline::before { background: #ff5c5c; }
 
-    .main-row { display: flex; gap: 14px; align-items: stretch; width: 100%; }
-    .col-keys { display: flex; flex-direction: column; gap: 8px; justify-content: center; }
-    .row { display: flex; gap: 6px; justify-content: center; }
-    .key { display: flex; align-items: center; justify-content: center; width: 42px; height: 42px; border-radius: 8px; font-size: 15px; font-weight: 700; background: rgba(0,0,0,.5); border: 1px solid rgba(255,255,255,.3); color: rgba(255,255,255,.75); backdrop-filter: blur(4px); transition: all .06s ease; }
-    .key.small { width: 38px; height: 34px; font-size: 13px; }
+    /* ===== Kamera + vezérlőpanel ===== */
+    #view { display: none; position: fixed; inset: 0; background: #000; }
+    .panel-wrap {
+      position: absolute; inset: 0;
+      display: flex; flex-direction: column; align-items: stretch; justify-content: flex-start;
+      gap: clamp(6px, 1.6vh, 12px);
+      padding:
+        calc(env(safe-area-inset-top) + clamp(8px, 2vh, 16px))
+        calc(env(safe-area-inset-right) + clamp(8px, 3vw, 14px))
+        calc(env(safe-area-inset-bottom) + clamp(8px, 2vh, 14px))
+        calc(env(safe-area-inset-left) + clamp(8px, 3vw, 14px));
+      pointer-events: none;
+      --k: clamp(30px, min(11vw, 6.6vh), 46px);
+    }
+    .topbar { align-self: center; flex-shrink: 0; display: flex; align-items: center; gap: clamp(6px, 1.6vw, 8px); padding: clamp(4px, 1vh, 6px) clamp(10px, 3.5vw, 16px); border: 1px solid rgba(255,255,255,.25); border-radius: 30px; background: rgba(0,0,0,.5); backdrop-filter: blur(4px); }
+    .topbar .led { width: clamp(7px, 2vw, 8px); height: clamp(7px, 2vw, 8px); border-radius: 50%; background: var(--muted); }
+    .topbar .led.on { background: #fff; box-shadow: 0 0 10px var(--glow); }
+    .topbar .txt { font-size: clamp(9px, 2.8vw, 11px); letter-spacing: clamp(1px, .5vw, 2px); text-transform: uppercase; color: var(--dim); }
+    .topbar .netbadge { display: none; padding: 2px clamp(6px, 2vw, 8px); border-radius: 20px; font-size: clamp(8px, 2.6vw, 10px); font-weight: 700; letter-spacing: clamp(1px, .4vw, 1.5px); border: 1px solid rgba(255,255,255,.25); color: var(--dim); }
+    .topbar .netbadge.lan { background: #fff; color: #000; border-color: #fff; }
+    .topbar .netbadge.internet { border-color: rgba(255,255,255,.55); color: #fff; }
+    .topbar .netbadge.relay { border-style: dashed; color: var(--muted); }
+
+    #netToast {
+      position: absolute; left: 50%; top: calc(env(safe-area-inset-top) + clamp(52px, 9vh, 72px));
+      transform: translateX(-50%) translateY(-8px);
+      z-index: 30; padding: clamp(7px, 1.8vh, 9px) clamp(12px, 4vw, 16px); border-radius: 12px;
+      background: rgba(8,8,8,.92); border: 1px solid rgba(255,255,255,.5);
+      color: #fff; font-size: clamp(10px, 3.2vw, 12px); letter-spacing: clamp(1px, .4vw, 1.5px); text-transform: uppercase;
+      text-align: center; max-width: 86vw; pointer-events: none;
+      opacity: 0; transition: opacity .18s ease, transform .18s ease;
+    }
+    #netToast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+
+    #gameBackBtn {
+      position: absolute; top: calc(env(safe-area-inset-top) + 10px); left: calc(env(safe-area-inset-left) + 10px);
+      z-index: 10; cursor: pointer;
+      width: clamp(38px, 11vw, 46px); height: clamp(38px, 11vw, 46px);
+      display: flex; align-items: center; justify-content: center;
+      padding: 0; font-size: clamp(16px, 4.6vw, 20px); font-weight: 700;
+      background: rgba(0,0,0,.5); color: rgba(255,255,255,.75);
+      border: 1px solid rgba(255,255,255,.25); border-radius: 10px;
+      backdrop-filter: blur(4px); transition: all .15s ease;
+    }
+    #gameBackBtn:hover { color: #fff; border-color: rgba(255,255,255,.6); }
+
+    .main-row {
+      flex: 1; min-height: 0; width: 100%;
+      display: grid;
+      grid-template-columns: auto minmax(0, 1fr) auto;
+      grid-template-rows: minmax(0, 1fr);
+      grid-template-areas: "keys center mouse";
+      align-items: stretch;
+      gap: clamp(6px, 2vw, 12px);
+    }
+    .col-keys { grid-area: keys; display: flex; flex-direction: column; gap: clamp(4px, 1.2vh, 8px); justify-content: center; }
+    .row { display: flex; gap: clamp(4px, 1.2vw, 6px); justify-content: center; }
+    .key { display: flex; align-items: center; justify-content: center; width: var(--k); height: var(--k); border-radius: clamp(6px, 1.8vw, 8px); font-size: clamp(11px, 3.4vw, 16px); font-weight: 700; background: rgba(0,0,0,.5); border: 1px solid rgba(255,255,255,.3); color: rgba(255,255,255,.75); backdrop-filter: blur(4px); transition: all .06s ease; }
+    .key.small { width: calc(var(--k) * .82); height: calc(var(--k) * .82); font-size: clamp(10px, 3vw, 13px); }
     .key.dim { color: rgba(255,255,255,.5); }
-    .key.long { width: 62px; height: 30px; font-size: 11px; letter-spacing: 1px; }
+    .key.long { width: calc(var(--k) * 1.45); height: calc(var(--k) * .7); font-size: clamp(8px, 2.6vw, 11px); letter-spacing: .5px; }
     .key.on { background: #fff; color: #000; border-color: #fff; box-shadow: 0 0 16px var(--glow); }
     .key.on.dim { color: #000; }
-    .col-center { flex: 1; display: flex; flex-direction: column; gap: 10px; min-width: 0; }
-    .mouse-track { position: relative; height: 46px; flex-shrink: 0; border: 1px solid rgba(255,255,255,.2); border-radius: 10px; background: rgba(0,0,0,.4); backdrop-filter: blur(4px); overflow: hidden; }
+    .col-center { grid-area: center; display: flex; flex-direction: column; gap: clamp(6px, 1.6vh, 10px); min-width: 0; min-height: 0; }
+    .mouse-track { position: relative; height: clamp(32px, 9vh, 46px); flex-shrink: 0; border: 1px solid rgba(255,255,255,.2); border-radius: 10px; background: rgba(0,0,0,.4); backdrop-filter: blur(4px); overflow: hidden; }
     .mouse-track .dot { position: absolute; top: 50%; left: 50%; width: 10px; height: 10px; border-radius: 50%; background: #fff; box-shadow: 0 0 10px var(--glow); transform: translate(-50%, -50%); }
     .mouse-track .dot.snap { transition: transform .12s ease-out; }
-    .preview { position: relative; flex: 1; border-radius: 12px; overflow: hidden; border: 1px solid rgba(255,255,255,.2); min-height: 180px; background: rgba(0,0,0,.3); }
+    .preview { position: relative; flex: 1; min-height: 0; border-radius: 12px; overflow: hidden; border: 1px solid rgba(255,255,255,.2); background: rgba(0,0,0,.3); }
     .preview video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: block; }
-    .col-mouse { display: flex; flex-direction: column; gap: 10px; justify-content: center; }
-    .mouse-btn { width: 52px; height: 60px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; border-radius: 10px; background: rgba(0,0,0,.5); border: 1px solid rgba(255,255,255,.3); color: rgba(255,255,255,.7); font-size: 9px; letter-spacing: 1px; backdrop-filter: blur(4px); transition: all .06s ease; }
-    .mouse-btn svg { width: 20px; height: 20px; fill: currentColor; }
+    .col-mouse { grid-area: mouse; display: flex; flex-direction: column; gap: clamp(6px, 1.6vh, 10px); justify-content: center; }
+    .mouse-btn { width: clamp(40px, min(12vw, 6.4vh), 56px); height: clamp(48px, min(15vw, 8vh), 62px); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; border-radius: 10px; background: rgba(0,0,0,.5); border: 1px solid rgba(255,255,255,.3); color: rgba(255,255,255,.7); font-size: clamp(8px, 2.4vw, 10px); letter-spacing: .5px; backdrop-filter: blur(4px); transition: all .06s ease; }
+    .mouse-btn svg { width: clamp(16px, 4.6vw, 20px); height: clamp(16px, 4.6vw, 20px); fill: currentColor; }
     .mouse-btn.on { background: #fff; color: #000; border-color: #fff; box-shadow: 0 0 16px var(--glow); }
+
+    /* Álló telefon: a kamerakép felül teljes szélességben, a vezérlők alatta. */
+    @media (orientation: portrait) {
+      .main-row {
+        grid-template-columns: auto minmax(0, 1fr) auto;
+        grid-template-rows: minmax(0, 1fr) auto;
+        grid-template-areas: "center center center" "keys . mouse";
+        gap: clamp(6px, 1.6vh, 12px) clamp(6px, 2vw, 12px);
+      }
+      .col-keys { justify-content: flex-end; }
+      .col-mouse { flex-direction: row; align-items: flex-end; justify-content: flex-end; }
+    }
   </style>
 </head>
 <body>
@@ -200,7 +305,7 @@
 
   <!-- ========== VÁRAKOZÓ KÉPERNYŐ ========== -->
   <div class="screen" id="waitScreen">
-    <button class="btn ghost slim" id="waitBackBtn" style="position:absolute; top:16px; left:16px; width:auto; padding:10px 16px">←</button>
+    <button class="btn ghost slim" id="waitBackBtn" style="position:absolute; width:auto; padding:8px 16px">←</button>
     <div class="wait-wrap">
       <div id="roomImgWrap"><div id="roomImg"></div></div>
       <div class="wait-title" id="waitText">Várakozás az indításra...</div>
@@ -215,7 +320,7 @@
   <div id="invitePopup">
     <div class="panel" style="text-align:center">
       <h2 id="invTitle">Meghívás</h2>
-      <div style="font-size:15px; line-height:1.6; margin-bottom:8px" id="inviteInfo"></div>
+      <div style="font-size:clamp(13px, 4vw, 15px); line-height:1.6; margin-bottom:8px" id="inviteInfo"></div>
       <button class="btn" id="inviteAccept">Elfogadás</button>
       <button class="btn ghost" id="inviteDecline">Elutasítás</button>
     </div>
@@ -297,9 +402,9 @@
       d.textContent = "HIBA: " + (e.reason && e.reason.message ? e.reason.message : e.reason);
       document.body.appendChild(d);
     });
-    const VER = "v9";
+    const VER = "v10";
     const vd = document.createElement("div");
-    vd.style.cssText = "position:fixed;bottom:2px;right:6px;font-size:9px;color:#555;z-index:99;";
+    vd.style.cssText = "position:fixed;bottom:2px;right:6px;font-size:9px;color:#555;z-index:99;pointer-events:none;";
     vd.textContent = VER;
     document.body.appendChild(vd);
 
