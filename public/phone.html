@@ -11,12 +11,16 @@
     body { background: var(--bg); color: var(--text); font-family: "Segoe UI", system-ui, sans-serif; overflow: hidden; }
 
     .screen {
-      min-height: 100vh; display: none; flex-direction: column;
-      align-items: center; justify-content: center; padding: 24px;
+      min-height: 100vh; min-height: 100dvh;
+      height: 100vh; height: 100dvh;
+      display: none; flex-direction: column;
+      align-items: center; justify-content: center;
+      padding: max(20px, env(safe-area-inset-top)) 20px max(20px, env(safe-area-inset-bottom));
       background: radial-gradient(120% 120% at 50% 20%, #0a0a0a 0%, #000 70%);
-      position: relative;
+      position: relative; overflow-y: auto;
     }
     .screen.active { display: flex; }
+    .screen > .panel, .screen > .brand { flex-shrink: 0; }
 
     .brand { text-align: center; margin-bottom: 28px; }
     .brand .fp { font-size: 21px; font-weight: 800; letter-spacing: 3px; }
@@ -60,7 +64,7 @@
 
     /* ===== Meghívás felugró ===== */
     #invitePopup {
-      position: fixed; inset: 0; z-index: 30; display: none;
+      position: fixed; inset: 0; z-index: 60; display: none;
       align-items: center; justify-content: center; padding: 24px;
       background: rgba(0,0,0,.75); backdrop-filter: blur(3px);
     }
@@ -73,6 +77,10 @@
     .topbar .led { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
     .topbar .led.on { background: #fff; box-shadow: 0 0 10px var(--glow); }
     .topbar .txt { font-size: 11px; letter-spacing: 2px; text-transform: uppercase; color: var(--dim); }
+    .topbar .netbadge { display: none; padding: 2px 8px; border-radius: 20px; font-size: 10px; font-weight: 700; letter-spacing: 1.5px; border: 1px solid rgba(255,255,255,.25); color: var(--dim); }
+    .topbar .netbadge.lan { background: #fff; color: #000; border-color: #fff; }
+    .topbar .netbadge.internet { border-color: rgba(255,255,255,.55); color: #fff; }
+    .topbar .netbadge.relay { border-style: dashed; color: var(--muted); }
 
     #gameBackBtn {
       position: absolute; top: 14px; left: 14px; z-index: 10; cursor: pointer;
@@ -84,7 +92,7 @@
     #gameBackBtn:hover { color: #fff; border-color: rgba(255,255,255,.6); }
 
     #settingsBtn {
-      position: absolute; top: 18px; right: 18px; z-index: 5; cursor: pointer;
+      position: absolute; top: max(18px, env(safe-area-inset-top)); right: max(18px, env(safe-area-inset-right)); z-index: 5; cursor: pointer;
       width: 42px; height: 42px; display: flex; align-items: center; justify-content: center;
       font-size: 20px; border-radius: 10px;
       background: var(--panel-2); border: 1px solid var(--line); color: var(--dim);
@@ -95,6 +103,23 @@
       background: rgba(0,0,0,.75); backdrop-filter: blur(3px);
     }
     #settingsPopup.show { display: flex; }
+
+    /* ===== Kapcsolat-jelző ===== */
+    .conn-badge {
+      position: absolute; top: max(18px, env(safe-area-inset-top)); left: max(18px, env(safe-area-inset-left));
+      z-index: 5; display: flex; align-items: center; gap: 7px;
+      padding: 7px 12px; border: 1px solid var(--line); border-radius: 20px;
+      background: var(--panel-2); font-size: 10px; letter-spacing: 1.5px;
+      text-transform: uppercase; color: var(--muted);
+    }
+    .conn-badge::before {
+      content: ""; width: 7px; height: 7px; border-radius: 50%;
+      background: var(--muted); flex-shrink: 0;
+    }
+    .conn-badge.online::before { background: #fff; box-shadow: 0 0 8px var(--glow); }
+    .conn-badge.offline { color: #ff5c5c; border-color: rgba(255,92,92,.4); }
+    .conn-badge.offline::before { background: #ff5c5c; }
+
     .main-row { display: flex; gap: 14px; align-items: stretch; width: 100%; }
     .col-keys { display: flex; flex-direction: column; gap: 8px; justify-content: center; }
     .row { display: flex; gap: 6px; justify-content: center; }
@@ -143,6 +168,7 @@
   <!-- ========== FŐKÉPERNYŐ ========== -->
   <div class="screen" id="mainScreen">
     <button id="settingsBtn">⚙</button>
+    <div class="conn-badge connecting" id="connBadge">Kapcsolódás…</div>
     <div class="brand"><div class="fp">INTERAKTÍV APP</div><div class="sub" id="greetName">Szia!</div></div>
     <div class="panel" style="text-align:center">
       <h2 id="mainTitle">Válassz műveletet</h2>
@@ -199,7 +225,7 @@
   <div id="view">
     <button id="gameBackBtn" title="Vissza a főmenübe">←</button>
     <div class="panel-wrap">
-      <div class="topbar"><span class="led" id="led"></span><span class="txt" id="connTxt">Kapcsolódás</span></div>
+      <div class="topbar"><span class="led" id="led"></span><span class="txt" id="connTxt">Kapcsolódás</span><span class="netbadge" id="netBadge">LAN</span></div>
 
       <div class="main-row">
         <div class="col-keys">
@@ -298,13 +324,121 @@
       }
     }, 100);
 
-    // ===== Szerver kapcsolat =====
+    // ===== Szerver kapcsolat (újrapróbálkozás + automatikus újrabejelentkezés) =====
+    const DEVICE = "phone";
     let ws = null;
     let me = null;
-    let pendingAuth = null;
+    let pendingAuth = null;      // { mode, remember, name, pass }
+    let sessionAuth = null;      // belépési adatok a kapcsolat újraindításához (csak memóriában)
+    let savedToken = localStorage.getItem("rfp_token") || "";
+    let authed = false;
+    let readyQueue = [];
+    let outQueue = [];
+    let reconnectTimer = null;
+    let reconnectDelay = 1000;
+    let pendingInviteAccept = null;
 
-    function proto() { return location.protocol === "https:" ? "wss" : "ws"; }
-    function send(obj) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(obj)); }
+    // Az APK-ban a felület helyi fájlból jön, a szerver a felhőben van.
+    const SERVER_HOST = window.RFP_SERVER || location.host;
+    function proto() { return (window.RFP_SERVER || location.protocol === "https:") ? "wss" : "ws"; }
+
+    function sendRaw(obj) {
+      if (ws && ws.readyState === 1) ws.send(JSON.stringify(obj));
+    }
+
+    function setConnState(state) {
+      const el = $("connBadge");
+      if (!el) return;
+      el.className = "conn-badge " + state;
+      el.textContent = state === "online" ? t("online")
+        : state === "offline" ? t("offline")
+        : t("reconnecting");
+    }
+
+    function connect(onReady) {
+      if (onReady) readyQueue.push(onReady);
+      if (ws && ws.readyState === 1) {
+        if (authed) flushReady();
+        else sendAuth();
+        return;
+      }
+      if (ws && ws.readyState === 0) return;
+      openSocket();
+    }
+
+    function openSocket() {
+      if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
+      authed = false;
+      setConnState("connecting");
+      try {
+        ws = new WebSocket(`${proto()}://${SERVER_HOST}`);
+      } catch (e) {
+        scheduleReconnect();
+        return;
+      }
+      ws._authSent = false;
+      ws.onopen = () => {
+        reconnectDelay = 1000;
+        if (!sendAuth()) flushReady();
+      };
+      ws.onmessage = (e) => {
+        let data;
+        try { data = JSON.parse(e.data); } catch (err) { return; }
+        handleServer(data);
+      };
+      ws.onclose = () => {
+        authed = false;
+        ws = null;
+        setConnState("offline");
+        scheduleReconnect();
+      };
+      ws.onerror = () => {};
+    }
+
+    function scheduleReconnect() {
+      if (reconnectTimer) return;
+      reconnectTimer = setTimeout(() => {
+        reconnectTimer = null;
+        if (!ws) openSocket();
+      }, reconnectDelay);
+      reconnectDelay = Math.min(reconnectDelay * 2, 15000);
+    }
+
+    function sendAuth(force) {
+      if (!ws || ws.readyState !== 1) return false;
+      if (ws._authSent && !force) return true;
+      ws._authSent = true;
+      if (sessionAuth) {
+        sendRaw({ type: sessionAuth.mode, payload: { name: sessionAuth.name, pass: sessionAuth.pass, device: DEVICE } });
+        return true;
+      }
+      if (savedToken) {
+        sendRaw({ type: "auth-token", payload: { token: savedToken, device: DEVICE } });
+        return true;
+      }
+      return false;
+    }
+
+    function flushReady() {
+      const q = readyQueue; readyQueue = [];
+      for (const fn of q) { try { fn(); } catch (e) {} }
+    }
+
+    function flushOutQueue() {
+      if (!authed) return;
+      const q = outQueue; outQueue = [];
+      for (const msg of q) sendRaw(msg);
+    }
+
+    function send(obj) {
+      if (ws && ws.readyState === 1 && authed) {
+        sendRaw(obj);
+        return true;
+      }
+      if (outQueue.length < 60) outQueue.push(obj);
+      connect();
+      return false;
+    }
 
     // ===== NYELV / LANGUAGE =====
     const I18N = {
@@ -329,10 +463,14 @@
         gameStopped: "A játék leállt — várakozás az indításra",
         roomDeleted: "A szoba törölve lett", kicked: "Kirúgtak a szobából",
         connecting: "Kapcsolódás", connected: "Kapcsolódva",
+        netLan: "LAN", netInternet: "Internet", netRelay: "Relay",
         cameraStart: "Kamera indítása...", camError: "Kamera hiba: ",
         httpsNeed: " (https kell)",
         dcLost: "A gép kapcsolata megszakadt",
         nameMin3: "A név min. 3 karakter.", passMin3: "A jelszó min. 3 karakter.",
+        online: "Online", offline: "Offline", reconnecting: "Kapcsolódás…",
+        sessionExpired: "A munkamenet lejárt. Jelentkezz be újra.",
+        loginToAccept: "A meghívás elfogadásához jelentkezz be.",
         settings: "Beállítások", language: "Nyelv", close: "Bezárás"
       },
       en: {
@@ -356,10 +494,14 @@
         gameStopped: "The game stopped — waiting to start",
         roomDeleted: "The room was deleted", kicked: "You were kicked from the room",
         connecting: "Connecting", connected: "Connected",
+        netLan: "LAN", netInternet: "Internet", netRelay: "Relay",
         cameraStart: "Starting camera...", camError: "Camera error: ",
         httpsNeed: " (https needed)",
         dcLost: "The PC connection was lost",
         nameMin3: "Name must be at least 3 characters.", passMin3: "Password must be at least 3 characters.",
+        online: "Online", offline: "Offline", reconnecting: "Connecting…",
+        sessionExpired: "Session expired. Please log in again.",
+        loginToAccept: "Log in to accept the invitation.",
         settings: "Settings", language: "Language", close: "Close"
       }
     };
@@ -425,6 +567,7 @@
       $("langHu").className = "btn" + (lang === "hu" ? "" : " ghost");
       $("langEn").className = "btn" + (lang === "en" ? "" : " ghost");
       if (me) $("greetName").textContent = t("hi") + ", " + me.name + "!";
+      setConnState(authed ? "online" : (ws && ws.readyState === 1 ? "connecting" : "offline"));
     }
 
     $("settingsBtn").addEventListener("click", () => $("settingsPopup").classList.add("show"));
@@ -436,19 +579,6 @@
     }
     $("langHu").addEventListener("click", () => setLang("hu"));
     $("langEn").addEventListener("click", () => setLang("en"));
-
-    function connect(onReady) {
-      if (ws && ws.readyState === 1) { onReady(); return; }
-      tryConnect(onReady);
-    }
-    function tryConnect(onReady) {
-      ws = new WebSocket(`${proto()}://${location.host}`);
-      let opened = false;
-      ws.onopen = () => { opened = true; onReady(); };
-      ws.onmessage = (e) => handleServer(JSON.parse(e.data));
-      ws.onclose = () => { if (!opened) setTimeout(() => tryConnect(onReady), 4000); };
-      ws.onerror = () => {};
-    }
 
     // ===== Auth UI =====
     let authMode = "register";
@@ -471,8 +601,42 @@
       const pass = $("authPass").value;
       if (name.length < 3) { $("authMsg").className = "msg err"; $("authMsg").textContent = t("nameMin3"); return; }
       if (pass.length < 3) { $("authMsg").className = "msg err"; $("authMsg").textContent = t("passMin3"); return; }
-      pendingAuth = { mode, remember: $("rememberMe").checked };
-      connect(() => send({ type: mode, payload: { name, pass, device: "phone" } }));
+      pendingAuth = { mode, remember: $("rememberMe").checked, name, pass };
+      sessionAuth = { mode, name, pass };
+      outQueue = [];
+      $("authMsg").className = "msg";
+      $("authMsg").textContent = t("connecting") + "…";
+      connect();
+      if (ws && ws.readyState === 1) sendAuth(true);
+    }
+
+    // Sikeres bejelentkezés (normál vagy tokenes)
+    function onAuthOk(name, token) {
+      me = { name };
+      authed = true;
+      if (ws) ws._authSent = true;
+      if (sessionAuth && sessionAuth.mode === "register") sessionAuth.mode = "login";
+      if (token) {
+        savedToken = token;
+        if (pendingAuth && pendingAuth.remember) localStorage.setItem("rfp_token", token);
+        else localStorage.removeItem("rfp_token");
+      }
+      $("greetName").textContent = t("hi") + ", " + name + "!";
+      setConnState("online");
+      const hadReady = readyQueue.length > 0;
+      if (pendingInviteAccept) {
+        showScreen("waitScreen");
+        $("waitText").textContent = t("joining");
+      } else if ($("authScreen").classList.contains("active") && !hadReady) {
+        showScreen("mainScreen");
+      }
+      flushOutQueue();
+      flushReady();
+      if (pendingInviteAccept) {
+        const code = pendingInviteAccept;
+        pendingInviteAccept = null;
+        send({ type: "invite-accept", payload: { roomCode: code } });
+      }
     }
 
     // ===== Join UI (kód + jelszó) =====
@@ -520,23 +684,42 @@
       const joinPanel = $("joinPanel");
       joinPanel.innerHTML = `<h2>${t("joinSub")}</h2><div class="msg" id="joinMsg"></div>`;
       $("joinMsg").textContent = t("joining");
+      joining = true;
       connect(() => send({ type: "join-room", payload: { code: entered.code, pass: entered.pass } }));
     }
 
     // ===== Meghívás felugró =====
     let inviteRoom = null;
     function showInvite(p) {
+      // Ha épp bejelentkezés után automatikusan elfogadjuk, ne villanjon fel újra.
+      if (pendingInviteAccept === p.roomCode) return;
       inviteRoom = p.roomCode;
       $("inviteInfo").innerHTML = `<b>${p.from}</b>${t("invitedYou")}<b>${p.roomCode}</b>${t("invitedRoom")}`;
       $("invitePopup").classList.add("show");
+      // Rezgés, hogy észrevedd, ha épp nem a képernyőt nézed
+      try { if (navigator.vibrate) navigator.vibrate([120, 60, 120]); } catch (e) {}
     }
     $("inviteAccept").addEventListener("click", () => {
       $("invitePopup").classList.remove("show");
+      if (!inviteRoom) return;
+      if (!authed) {
+        pendingInviteAccept = inviteRoom;
+        inviteRoom = null;
+        $("authMsg").className = "msg";
+        $("authMsg").textContent = t("loginToAccept");
+        showScreen("authScreen");
+        return;
+      }
+      joining = true;
       send({ type: "invite-accept", payload: { roomCode: inviteRoom } });
+      inviteRoom = null;
+      showScreen("waitScreen");
+      $("waitText").textContent = t("joining");
     });
     $("inviteDecline").addEventListener("click", () => {
       $("invitePopup").classList.remove("show");
       inviteRoom = null;
+      pendingInviteAccept = null;
     });
 
     // ===== Várakozó taglista (read-only) =====
@@ -544,6 +727,7 @@
 
     // ===== Szoba-kilépés / visszatérés (főmenü) =====
     let inRoom = false;
+    let joining = false;
     function updateMainBtns() {
       $("inRoomRow").style.display = inRoom ? "block" : "none";
     }
@@ -551,6 +735,7 @@
     $("leaveRoomBtn").addEventListener("click", () => {
       send({ type: "leave-room" });
       inRoom = false;
+      joining = false;
       updateMainBtns();
     });
     $("gameBackBtn").addEventListener("click", () => {
@@ -590,33 +775,39 @@
       switch (data.type) {
         case "register-ok":
         case "login-ok": {
-          me = { name: data.payload.name };
-          if (pendingAuth && pendingAuth.remember) localStorage.setItem("rfp_token", data.payload.token);
-          else localStorage.removeItem("rfp_token");
-          $("greetName").textContent = t("hi") + ", " + data.payload.name + "!";
-          showScreen("mainScreen");
+          onAuthOk(data.payload.name, data.payload.token);
           break;
         }
         case "register-error":
         case "login-error": {
+          authed = false;
+          sessionAuth = null;
+          outQueue = [];
           showScreen("authScreen");
           $("authMsg").className = "msg err";
           $("authMsg").textContent = trMsg(data.payload);
           break;
         }
         case "auth-ok": {
-          me = { name: data.payload.name };
-          $("greetName").textContent = t("hi") + ", " + data.payload.name + "!";
-          showScreen("mainScreen");
+          onAuthOk(data.payload.name, null);
           break;
         }
         case "auth-error": {
+          authed = false;
+          savedToken = "";
+          sessionAuth = null;
+          outQueue = [];
           localStorage.removeItem("rfp_token");
           showScreen("authScreen");
+          $("authMsg").className = "msg err";
+          $("authMsg").textContent = t("sessionExpired");
           break;
         }
         case "room-ok": {
           inRoom = true;
+          joining = false;
+          pendingInviteAccept = null;
+          $("invitePopup").classList.remove("show");
           updateMainBtns();
           showScreen("waitScreen");
           $("waitText").textContent = t("waitingStart");
@@ -628,7 +819,9 @@
         }
         case "room-error": {
           const msg = trMsg(data.payload);
-          if (inRoom) {
+          const wasJoining = joining;
+          joining = false;
+          if (inRoom && !wasJoining) {
             $("waitText").textContent = msg;
             showScreen("waitScreen");
             break;
@@ -672,8 +865,8 @@
           break;
         }
         case "room-deleted": {
-          ws.roomCode = null;
           inRoom = false;
+          joining = false;
           updateMainBtns();
           cleanupGame();
           viewEl.style.display = "none";
@@ -683,16 +876,15 @@
         }
         case "kicked": {
           inRoom = false;
+          joining = false;
           updateMainBtns();
           cleanupGame();
-          document.querySelectorAll(".screen").forEach((s) => s.classList.remove("active"));
           viewEl.style.display = "none";
           $("greetName").textContent = t("kicked");
           showScreen("mainScreen");
           break;
         }
         case "peer-left": {
-          ws.roomCode = null;
           showScreen("mainScreen");
           break;
         }
@@ -735,6 +927,7 @@
 
     function cleanupGame() {
       streamGen++;
+      stopNetWatch();
       releaseWakeLock();
       if (pc) { try { pc.close(); } catch (e) {} pc = null; }
       if (currentStream) { try { currentStream.getTracks().forEach((t) => t.stop()); } catch (e) {} currentStream = null; }
@@ -746,9 +939,20 @@
       resetControls();
     }
 
+    // Az APK-ban a böngésző kamerájához előbb natív engedély kell (Capacitor Camera plugin).
+    async function ensureNativeCamera() {
+      try {
+        const cap = window.Capacitor;
+        if (cap && cap.Plugins && cap.Plugins.Camera) {
+          await cap.Plugins.Camera.requestPermissions({ permissions: ["camera"] });
+        }
+      } catch (e) {}
+    }
+
     async function startStream() {
       cleanupGame();
       const gen = streamGen;
+      await ensureNativeCamera();
       document.querySelectorAll(".screen").forEach((s) => s.classList.remove("active"));
       $("invitePopup").classList.remove("show");
       viewEl.style.display = "block";
@@ -793,6 +997,8 @@
           : st === "disconnected" ? t("dcLost")
           : "WebRTC: " + st;
         led.classList.toggle("on", st === "connected");
+        if (st === "connected") startNetWatch();
+        else stopNetWatch();
       };
       pc.onicecandidate = (e) => { if (e.candidate) send({ type: "signal", payload: { to: "pc", ice: e.candidate } }); };
       stream.getTracks().forEach((t) => pc.addTrack(t, stream));
@@ -801,7 +1007,11 @@
       dc.onopen = () => { led.classList.add("on"); connTxt.textContent = t("connected"); };
       dc.onclose = () => { connTxt.textContent = t("dcLost"); led.classList.remove("on"); };
       dc.onmessage = (m) => {
-        try { const cmd = JSON.parse(m.data); if (cmd.type === "state") handleState(cmd); } catch (err) {}
+        try {
+          const cmd = JSON.parse(m.data);
+          if (cmd.type === "state") handleState(cmd);
+          else if (cmd.type === "net") showNetBadge(cmd.kind);
+        } catch (err) {}
       };
 
       let offer;
@@ -844,6 +1054,58 @@
       }
     }
 
+    // ===== Kapcsolat típusa: LAN / Internet / Relay =====
+    let netTimer = null;
+    function isPrivateIp(ip) {
+      const s = String(ip || "").toLowerCase();
+      if (!s) return false;
+      if (s.endsWith(".local")) return true;
+      if (s.startsWith("10.") || s.startsWith("192.168.") || s.startsWith("169.254.")) return true;
+      if (/^172\.(1[6-9]|2\d|3[01])\./.test(s)) return true;
+      if (s.startsWith("fe80:") || s.startsWith("fc") || s.startsWith("fd")) return true;
+      return false;
+    }
+    function showNetBadge(kind) {
+      const el = $("netBadge");
+      if (!el) return;
+      el.style.display = "inline-block";
+      el.className = "netbadge " + kind;
+      el.textContent = kind === "lan" ? t("netLan") : kind === "relay" ? t("netRelay") : t("netInternet");
+    }
+    async function updateNetBadge() {
+      if (!pc) return;
+      try {
+        const stats = await pc.getStats();
+        let pair = null, local = null, remote = null;
+        stats.forEach((r) => {
+          if (r.type === "candidate-pair" && (r.selected || (r.state === "succeeded" && r.nominated))) pair = r;
+        });
+        if (!pair) return;
+        stats.forEach((r) => {
+          if (r.id === pair.localCandidateId) local = r;
+          if (r.id === pair.remoteCandidateId) remote = r;
+        });
+        if (!local || !remote) return;
+        let kind = "internet";
+        // A Chrome a helyi IP-ket mDNS-sel elrejtheti (üres cím), ezért a
+        // "host-host" pár a gyakorlatban csak azonos hálózaton jön létre.
+        const bothHost = local.candidateType === "host" && remote.candidateType === "host";
+        if (local.candidateType === "relay" || remote.candidateType === "relay") kind = "relay";
+        else if (bothHost || (isPrivateIp(local.address) && isPrivateIp(remote.address))) kind = "lan";
+        showNetBadge(kind);
+      } catch (e) {}
+    }
+    function startNetWatch() {
+      stopNetWatch();
+      updateNetBadge();
+      netTimer = setInterval(updateNetBadge, 3000);
+    }
+    function stopNetWatch() {
+      if (netTimer) { clearInterval(netTimer); netTimer = null; }
+      const el = $("netBadge");
+      if (el) el.style.display = "none";
+    }
+
     // ===== Parancs kijelzés + vaku =====
     function handleState(cmd) {
       const h = cmd.held || {};
@@ -875,10 +1137,10 @@
     // ===== Indítás: mentett token -> automatikus belépés =====
     (function init() {
       applyLang();
-      const tok = localStorage.getItem("rfp_token");
-      if (tok) {
+      savedToken = localStorage.getItem("rfp_token") || "";
+      if (savedToken) {
         pendingAuth = { mode: "token", remember: true };
-        connect(() => send({ type: "auth-token", payload: { token: tok, device: "phone" } }));
+        connect(); // az onopen automatikusan elküldi az auth-token üzenetet
       }
     })();
   </script>

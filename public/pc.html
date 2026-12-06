@@ -111,6 +111,10 @@
     #status { position: fixed; top: 68px; left: 16px; z-index: 8; display: flex; align-items: center; gap: 8px; padding: 6px 14px; border: 1px solid rgba(255,255,255,.15); border-radius: 30px; background: rgba(10,10,10,.5); backdrop-filter: blur(4px); font-size: 11px; letter-spacing: 2px; text-transform: uppercase; color: var(--dim); }
     #status .led { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
     #status .led.on { background: #fff; box-shadow: 0 0 10px var(--glow); }
+    #status .netbadge { display: none; padding: 2px 9px; border-radius: 20px; font-size: 10px; font-weight: 700; letter-spacing: 1.5px; border: 1px solid rgba(255,255,255,.25); color: var(--dim); }
+    #status .netbadge.lan { background: #fff; color: #000; border-color: #fff; }
+    #status .netbadge.internet { border-color: rgba(255,255,255,.55); color: #fff; }
+    #status .netbadge.relay { border-style: dashed; color: var(--muted); }
 
     #gameBackBtn {
       position: fixed; top: 16px; left: 16px; z-index: 10; cursor: pointer;
@@ -202,6 +206,22 @@
       background: rgba(0,0,0,.75); backdrop-filter: blur(3px);
     }
     #settingsPopup.show { display: flex; }
+
+    /* ===== Kapcsolat-jelző (Online / újracsatlakozás) ===== */
+    .conn-badge {
+      position: absolute; top: 18px; left: 18px; z-index: 5;
+      display: flex; align-items: center; gap: 8px;
+      padding: 8px 14px; border: 1px solid var(--line); border-radius: 20px;
+      background: var(--panel-2); font-size: 10px; letter-spacing: 2px;
+      text-transform: uppercase; color: var(--muted);
+    }
+    .conn-badge::before {
+      content: ""; width: 7px; height: 7px; border-radius: 50%;
+      background: var(--muted); flex-shrink: 0;
+    }
+    .conn-badge.online::before { background: #fff; box-shadow: 0 0 8px var(--glow); }
+    .conn-badge.offline { color: #ff5c5c; border-color: rgba(255,92,92,.4); }
+    .conn-badge.offline::before { background: #ff5c5c; }
   </style>
 </head>
 <body>
@@ -234,6 +254,7 @@
   <!-- ========== DASHBOARD ========== -->
   <div class="screen" id="mainScreen">
     <button id="settingsBtn" title="Beállítások">⚙</button>
+    <div class="conn-badge connecting" id="connBadge">Kapcsolódás…</div>
     <div class="brand">
       <div class="fp">INTERAKTÍV APP</div>
       <div class="sub" id="greetName">Szia!</div>
@@ -362,7 +383,7 @@
     <video id="remote" autoplay playsinline muted></video>
 
     <button id="gameBackBtn" title="Vissza a főmenübe">← Főmenü</button>
-    <div id="status"><span class="led" id="ledConn"></span><span id="connText">Kapcsolódás</span></div>
+    <div id="status"><span class="led" id="ledConn"></span><span id="connText">Kapcsolódás</span><span class="netbadge" id="netBadge">LAN</span></div>
     <div id="crosshair"></div>
 
     <div id="togglebar">
@@ -411,26 +432,124 @@
       $(id).classList.add("active");
     }
 
-    // ===== Szerver kapcsolat (újrapróbálkozással) =====
+    // ===== Szerver kapcsolat (újrapróbálkozás + automatikus újrabejelentkezés) =====
+    const DEVICE = "pc";
     let ws = null;
     let me = null; // { name }
-    let pendingAuth = null; // { mode, remember }
+    let pendingAuth = null; // { mode, remember, name, pass }
+    let sessionAuth = null; // belépési adatok a kapcsolat újraindításához (csak memóriában)
+    let savedToken = localStorage.getItem("rfp_token") || "";
+    let authed = false;
+    let readyQueue = [];   // auth után lefutó műveletek
+    let outQueue = [];     // auth előtt/lezárt kapcsolatnál várakozó üzenetek
+    let reconnectTimer = null;
+    let reconnectDelay = 1000;
+    let lastRoomInSession = null; // ha megszakad a kapcsolat, ide térünk vissza
 
-    function proto() { return location.protocol === "https:" ? "wss" : "ws"; }
+    // Asztali (Electron) appban a felület helyi fájlból jön, a szerver a felhőben van.
+    const SERVER_HOST = window.RFP_SERVER || location.host;
+    function proto() { return (window.RFP_SERVER || location.protocol === "https:") ? "wss" : "ws"; }
+
+    function sendRaw(obj) {
+      if (ws && ws.readyState === 1) ws.send(JSON.stringify(obj));
+    }
+
+    function setConnState(state) {
+      const el = $("connBadge");
+      if (!el) return;
+      el.className = "conn-badge " + state;
+      el.textContent = state === "online" ? (typeof t === "function" ? t("online") : "Online")
+        : state === "offline" ? (typeof t === "function" ? t("offline") : "Offline")
+        : (typeof t === "function" ? t("reconnecting") : "Kapcsolódás…");
+    }
 
     function connect(onReady) {
-      if (ws && ws.readyState === 1) { onReady(); return; }
-      tryConnect(onReady);
+      if (onReady) readyQueue.push(onReady);
+      if (ws && ws.readyState === 1) {
+        if (authed) flushReady();
+        else sendAuth();
+        return;
+      }
+      if (ws && ws.readyState === 0) return; // épp kapcsolódik
+      openSocket();
     }
-    function tryConnect(onReady) {
-      ws = new WebSocket(`${proto()}://${location.host}`);
-      let opened = false;
-      ws.onopen = () => { opened = true; onReady(); };
-      ws.onmessage = (e) => handleServer(JSON.parse(e.data));
-      ws.onclose = () => { if (!opened) setTimeout(() => tryConnect(onReady), 4000); };
+
+    function openSocket() {
+      if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
+      authed = false;
+      setConnState("connecting");
+      try {
+        ws = new WebSocket(`${proto()}://${SERVER_HOST}`);
+      } catch (e) {
+        scheduleReconnect();
+        return;
+      }
+      ws._authSent = false;
+      ws.onopen = () => {
+        reconnectDelay = 1000;
+        if (!sendAuth()) flushReady();
+      };
+      ws.onmessage = (e) => {
+        let data;
+        try { data = JSON.parse(e.data); } catch (err) { return; }
+        handleServer(data);
+      };
+      ws.onclose = () => {
+        authed = false;
+        ws = null;
+        setConnState("offline");
+        scheduleReconnect();
+      };
       ws.onerror = () => {};
     }
-    function send(obj) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(obj)); }
+
+    function scheduleReconnect() {
+      if (reconnectTimer) return;
+      reconnectTimer = setTimeout(() => {
+        reconnectTimer = null;
+        if (!ws) openSocket();
+      }, reconnectDelay);
+      reconnectDelay = Math.min(reconnectDelay * 2, 15000);
+    }
+
+    // Visszaküldi, hogy tudott-e azonnal auth-üzenetet küldeni.
+    function sendAuth(force) {
+      if (!ws || ws.readyState !== 1) return false;
+      if (ws._authSent && !force) return true;
+      ws._authSent = true;
+      if (sessionAuth) {
+        sendRaw({ type: sessionAuth.mode, payload: { name: sessionAuth.name, pass: sessionAuth.pass, device: DEVICE } });
+        return true;
+      }
+      if (savedToken) {
+        sendRaw({ type: "auth-token", payload: { token: savedToken, device: DEVICE } });
+        return true;
+      }
+      return false;
+    }
+
+    function flushReady() {
+      const q = readyQueue; readyQueue = [];
+      for (const fn of q) { try { fn(); } catch (e) {} }
+    }
+
+    function flushOutQueue() {
+      if (!authed) return;
+      const q = outQueue; outQueue = [];
+      for (const msg of q) sendRaw(msg);
+    }
+
+    function send(obj) {
+      if (ws && ws.readyState === 1 && authed) {
+        sendRaw(obj);
+        return true;
+      }
+      // Kapcsolat nélkül sem veszik el a művelet: bekerül a sorba, és
+      // bejelentkezés után automatikusan elküldjük.
+      if (outQueue.length < 60) outQueue.push(obj);
+      connect();
+      return false;
+    }
 
     // ===== NYELV / LANGUAGE =====
     const I18N = {
@@ -443,6 +562,10 @@
         dashHint0: "Még nincs szobád — hozz létre egyet a + gombbal.",
         dashHint: "Kattints egy szobára a belépéshez.",
         maxRooms: "Max 3 szoba lehet egyszerre. Törölj egyet a Törlés gombbal a szobán belül.",
+        online: "Online", offline: "Offline", reconnecting: "Kapcsolódás…",
+        sessionExpired: "A munkamenet lejárt. Jelentkezz be újra.",
+        createRoomBtn: "Szoba létrehozása",
+        inviteQueued: "A játékos most offline. Amint belép, megkapja a meghívót: ",
         connType: "Kapcsolat típusa", wherePlay: "Hol játszotok?", back: "← Vissza",
         internet: "Világháló (Internet)", lan: "Helyi Hálozat (LAN)",
         roomCode: "Szobakód", codeHint: "Csak angol abc betűi, min. 5 karakter.",
@@ -455,6 +578,7 @@
         invitePlaceholder: "Játékos neve (pl. DYNAMO)", inviteSending: "Hívás küldése...",
         inviteSent: "Meghívás elküldve: ", start: "Indítás",
         connecting: "Kapcsolódás", connected: "Kapcsolódva",
+        netLan: "LAN", netInternet: "Internet", netRelay: "Relay",
         clickToControl: "Kattints a vezérléshez", lockSub: "Egér: nézés &nbsp;•&nbsp; ESC: kilépés",
         gameHint: "↑↓←→ / WASD: mozgás &nbsp;•&nbsp; Q/E: elfordulás &nbsp;•&nbsp; R: akció &nbsp;•&nbsp; F/CTRL/Shift: toggle",
         kicked: "Kirúgtak a szobából", roomDeleted: "A szoba törölve lett",
@@ -477,6 +601,10 @@
         dashHint0: "You have no rooms yet — create one with the + button.",
         dashHint: "Click a room to enter.",
         maxRooms: "You can have max 3 rooms. Delete one first (Delete button inside the room).",
+        online: "Online", offline: "Offline", reconnecting: "Connecting…",
+        sessionExpired: "Session expired. Please log in again.",
+        createRoomBtn: "Create room",
+        inviteQueued: "The player is offline now. They will get the invite when they log in: ",
         connType: "Connection type", wherePlay: "Where are you playing?", back: "← Back",
         internet: "World Wide Web (Internet)", lan: "Local Network (LAN)",
         roomCode: "Room code", codeHint: "English letters only, min. 5 characters.",
@@ -489,6 +617,7 @@
         invitePlaceholder: "Player name (e.g. DYNAMO)", inviteSending: "Sending invite...",
         inviteSent: "Invite sent: ", start: "Start",
         connecting: "Connecting", connected: "Connected",
+        netLan: "LAN", netInternet: "Internet", netRelay: "Relay",
         clickToControl: "Click to take control", lockSub: "Mouse: look &nbsp;•&nbsp; ESC: exit",
         gameHint: "↑↓←→ / WASD: move &nbsp;•&nbsp; Q/E: rotate &nbsp;•&nbsp; R: action &nbsp;•&nbsp; F/CTRL/Shift: toggle",
         kicked: "You were kicked from the room", roomDeleted: "The room was deleted",
@@ -562,7 +691,7 @@
       $("roomPassLabel").textContent = t("password");
       $("roomPassHint").textContent = t("passDigitsHint");
       $("roomCodeInput").placeholder = t("codePlaceholder");
-      $("createConfirmBtn").textContent = t("createRoom");
+      $("createConfirmBtn").textContent = t("createRoomBtn");
       $("backBtn").textContent = t("mainMenu");
       $("deleteRoomBtn").textContent = t("del");
       $("catPlayers").textContent = t("players");
@@ -594,6 +723,7 @@
       if (me) $("greetName").textContent = t("hi") + ", " + me.name + "!";
       renderDash();
       if (lastRoomState) renderRoomState(lastRoomState);
+      setConnState(authed ? "online" : (ws && ws.readyState === 1 ? "connecting" : "offline"));
     }
 
     $("settingsBtn").addEventListener("click", () => $("settingsPopup").classList.add("show"));
@@ -630,7 +760,35 @@
       if (name.length < 3) { $("authMsg").className = "msg err"; $("authMsg").textContent = t("nameMin3"); return; }
       if (pass.length < 3) { $("authMsg").className = "msg err"; $("authMsg").textContent = t("passMin3"); return; }
       pendingAuth = { mode, remember: $("rememberMe").checked, name, pass };
-      connect(() => send({ type: mode, payload: { name, pass, device: "pc" } }));
+      sessionAuth = { mode, name, pass };
+      outQueue = [];
+      $("authMsg").className = "msg";
+      $("authMsg").textContent = t("connecting") + "…";
+      connect();
+      // Ha a socket már nyitva van, azonnal küldjük (akár egy folyamatban lévő tokenes belépés előtt is).
+      if (ws && ws.readyState === 1) sendAuth(true);
+    }
+
+    // Sikeres bejelentkezés (normál vagy tokenes)
+    function onAuthOk(name, token) {
+      me = { name };
+      authed = true;
+      if (ws) ws._authSent = true;
+      // Regisztráció után a következő automatikus belépés már login legyen.
+      if (sessionAuth && sessionAuth.mode === "register") sessionAuth.mode = "login";
+      if (token) {
+        savedToken = token;
+        if (pendingAuth && pendingAuth.remember) localStorage.setItem("rfp_token", token);
+        else localStorage.removeItem("rfp_token");
+      }
+      $("greetName").textContent = t("hi") + ", " + name + "!";
+      setConnState("online");
+      if ($("authScreen").classList.contains("active")) showScreen("mainScreen");
+      const hadQueued = outQueue.length > 0;
+      flushOutQueue();
+      flushReady();
+      // Ha a kapcsolat megszakadt egy szoba közben, térjünk vissza oda.
+      if (lastRoomInSession && !hadQueued) send({ type: "enter-room", payload: { code: lastRoomInSession } });
     }
 
     // ===== Szerver üzenetek =====
@@ -638,33 +796,37 @@
       switch (data.type) {
         case "register-ok":
         case "login-ok": {
-          me = { name: data.payload.name };
-          if (pendingAuth && pendingAuth.remember) localStorage.setItem("rfp_token", data.payload.token);
-          else localStorage.removeItem("rfp_token");
-          $("greetName").textContent = t("hi") + ", " + data.payload.name + "!";
-          showScreen("mainScreen");
+          onAuthOk(data.payload.name, data.payload.token);
           break;
         }
         case "register-error":
         case "login-error": {
+          authed = false;
+          sessionAuth = null;
+          outQueue = [];
           showScreen("authScreen");
           $("authMsg").className = "msg err";
           $("authMsg").textContent = trMsg(data.payload);
           break;
         }
         case "auth-ok": {
-          me = { name: data.payload.name };
-          $("greetName").textContent = t("hi") + ", " + data.payload.name + "!";
-          showScreen("mainScreen");
+          onAuthOk(data.payload.name, null);
           break;
         }
         case "auth-error": {
+          authed = false;
+          savedToken = "";
+          sessionAuth = null;
+          outQueue = [];
           localStorage.removeItem("rfp_token");
           showScreen("authScreen");
+          $("authMsg").className = "msg err";
+          $("authMsg").textContent = t("sessionExpired");
           break;
         }
         case "room-created": {
           roomCode = data.payload.code;
+          lastRoomInSession = roomCode;
           roomType = data.payload.type || "net";
           $("roomCodeChip").textContent = "SZ#" + roomCode;
           $("roomTypeChip").textContent = roomType.toUpperCase();
@@ -679,6 +841,14 @@
         }
         case "room-error": {
           const msg = trMsg(data.payload);
+          if (data.payload === "Ez nem a te szobád." || data.payload === "Nincs ilyen szoba.") {
+            lastRoomInSession = null;
+          }
+          if (data.payload === "Előbb jelentkezz be.") {
+            // Elveszett auth (pl. hosszú alvás után): azonnal újrapróbálunk bejelentkezni.
+            authed = false;
+            connect();
+          }
           if ($("lobbyScreen").classList.contains("active")) {
             $("inviteMsg").className = "msg err";
             $("inviteMsg").textContent = msg;
@@ -693,7 +863,7 @@
         }
         case "invite-sent": {
           $("inviteMsg").className = "msg ok";
-          $("inviteMsg").textContent = t("inviteSent") + data.payload.name;
+          $("inviteMsg").textContent = (data.payload.queued ? t("inviteQueued") : t("inviteSent")) + data.payload.name;
           $("inviteName").value = "";
           break;
         }
@@ -720,6 +890,7 @@
         }
         case "kicked": {
           roomCode = null;
+          lastRoomInSession = null;
           leaveGameLocal();
           $("greetName").textContent = t("kicked");
           showScreen("mainScreen");
@@ -730,6 +901,7 @@
             roomCode = data.payload.newCode;
             $("roomCodeChip").textContent = "SZ#" + roomCode;
           }
+          if (lastRoomInSession === data.payload.oldCode) lastRoomInSession = data.payload.newCode;
           break;
         }
         case "room-edited": {
@@ -744,11 +916,15 @@
         }
         case "my-rooms": {
           myRooms = data.payload.rooms || [];
+          if (lastRoomInSession && !myRooms.some((r) => r.code === lastRoomInSession)) {
+            lastRoomInSession = null;
+          }
           renderDash();
           break;
         }
         case "room-ok": {
           roomCode = data.payload.code;
+          lastRoomInSession = roomCode;
           roomType = data.payload.type || "net";
           $("roomCodeChip").textContent = "SZ#" + roomCode;
           $("roomTypeChip").textContent = roomType.toUpperCase();
@@ -759,6 +935,7 @@
         }
         case "room-deleted": {
           roomCode = null;
+          lastRoomInSession = null;
           leaveGameLocal();
           showScreen("mainScreen");
           $("dashMsg").textContent = t("roomDeleted");
@@ -772,7 +949,7 @@
         }
         case "peer-left": {
           // az admin elment -> vissza a főképernyőre
-          ws.roomCode = null;
+          lastRoomInSession = null;
           showScreen("mainScreen");
           break;
         }
@@ -881,6 +1058,7 @@
     });
     $("editDeleteBtn").addEventListener("click", () => {
       if (!confirm(t("confirmDelete"))) return;
+      if (editingRoom === lastRoomInSession) lastRoomInSession = null;
       send({ type: "delete-room", payload: { code: editingRoom } });
       $("editPopup").classList.remove("show");
       editingRoom = null;
@@ -893,14 +1071,14 @@
         $("dashMsg").textContent = t("maxRooms");
         return;
       }
-      $("netFields").style.display = "none";
-      $("optNet").classList.remove("sel");
-      $("optLan").classList.remove("sel");
       $("createConfirmBtn").disabled = true;
       $("netMsg").textContent = "";
       $("roomCodeInput").value = "";
       $("roomPassInput").value = "";
       showScreen("netScreen");
+      // A mezők azonnal láthatók legyenek, ne kelljen külön típust választani.
+      selectType(roomType === "lan" ? "lan" : "net");
+      setTimeout(() => $("roomCodeInput").focus(), 30);
     });
 
     function selectType(type) {
@@ -921,6 +1099,12 @@
     $("roomPassInput").addEventListener("input", (e) => {
       e.target.value = e.target.value.replace(/[^0-9]/g, "").slice(0, 12);
       updateConfirm();
+    });
+    $("roomCodeInput").addEventListener("keydown", (e) => {
+      if (e.key === "Enter") { e.preventDefault(); $("roomPassInput").focus(); }
+    });
+    $("roomPassInput").addEventListener("keydown", (e) => {
+      if (e.key === "Enter") { e.preventDefault(); $("createConfirmBtn").click(); }
     });
     function updateConfirm() {
       const code = $("roomCodeInput").value, pass = $("roomPassInput").value;
@@ -1014,6 +1198,7 @@
     $("backBtn").addEventListener("click", () => {
       send({ type: "leave-room" });
       roomCode = null;
+      lastRoomInSession = null;
       showScreen("mainScreen");
     });
     $("deleteRoomBtn").addEventListener("click", () => {
@@ -1021,6 +1206,7 @@
       if (!confirm(t("confirmDelete"))) return;
       send({ type: "delete-room", payload: { code: roomCode } });
       roomCode = null;
+      lastRoomInSession = null;
       showScreen("mainScreen");
     });
     $("lockChip").addEventListener("click", () => {
@@ -1062,6 +1248,7 @@
       frameDx = 0; frameDy = 0;
       gameEl.style.display = "none";
       inGame = false;
+      stopNetWatch();
       releaseWakeLock();
     }
 
@@ -1086,6 +1273,7 @@
     $("gameBackBtn").addEventListener("click", () => {
       send({ type: "leave-room" });
       roomCode = null;
+      lastRoomInSession = null;
       leaveGameLocal();
       showScreen("mainScreen");
     });
@@ -1113,6 +1301,8 @@
           : st === "connecting" ? t("connecting")
           : "WebRTC: " + st;
         $("ledConn").classList.toggle("on", st === "connected");
+        if (st === "connected") startNetWatch();
+        else stopNetWatch();
       };
       rtc.ontrack = (e) => {
         remoteVideo.srcObject = e.streams[0] || new MediaStream([e.track]);
@@ -1124,6 +1314,7 @@
         } catch (err) {}
         $("connText").textContent = t("connected");
         $("ledConn").classList.add("on");
+        startNetWatch();
       };
       rtc.ondatachannel = (e) => {
         dataChannel = e.channel;
@@ -1147,6 +1338,59 @@
       }
     }
     function sendCommand(obj) { if (dataChannel && dataChannel.readyState === "open") dataChannel.send(JSON.stringify(obj)); }
+
+    // ===== Kapcsolat típusa: LAN / Internet / Relay =====
+    let netTimer = null;
+    function isPrivateIp(ip) {
+      const s = String(ip || "").toLowerCase();
+      if (!s) return false;
+      if (s.endsWith(".local")) return true;
+      if (s.startsWith("10.") || s.startsWith("192.168.") || s.startsWith("169.254.")) return true;
+      if (/^172\.(1[6-9]|2\d|3[01])\./.test(s)) return true;
+      if (s.startsWith("fe80:") || s.startsWith("fc") || s.startsWith("fd")) return true;
+      return false;
+    }
+    function showNetBadge(kind) {
+      const el = $("netBadge");
+      if (!el) return;
+      el.style.display = "inline-block";
+      el.className = "netbadge " + kind;
+      el.textContent = kind === "lan" ? t("netLan") : kind === "relay" ? t("netRelay") : t("netInternet");
+    }
+    async function updateNetBadge() {
+      if (!rtc || !inGame) return;
+      try {
+        const stats = await rtc.getStats();
+        let pair = null, local = null, remote = null;
+        stats.forEach((r) => {
+          if (r.type === "candidate-pair" && (r.selected || (r.state === "succeeded" && r.nominated))) pair = r;
+        });
+        if (!pair) return;
+        stats.forEach((r) => {
+          if (r.id === pair.localCandidateId) local = r;
+          if (r.id === pair.remoteCandidateId) remote = r;
+        });
+        if (!local || !remote) return;
+        let kind = "internet";
+        // A Chrome a helyi IP-ket mDNS-sel elrejtheti (üres cím), ezért a
+        // "host-host" pár a gyakorlatban csak azonos hálózaton jön létre.
+        const bothHost = local.candidateType === "host" && remote.candidateType === "host";
+        if (local.candidateType === "relay" || remote.candidateType === "relay") kind = "relay";
+        else if (bothHost || (isPrivateIp(local.address) && isPrivateIp(remote.address))) kind = "lan";
+        showNetBadge(kind);
+        sendCommand({ type: "net", kind });
+      } catch (e) {}
+    }
+    function startNetWatch() {
+      stopNetWatch();
+      updateNetBadge();
+      netTimer = setInterval(updateNetBadge, 3000);
+    }
+    function stopNetWatch() {
+      if (netTimer) { clearInterval(netTimer); netTimer = null; }
+      const el = $("netBadge");
+      if (el) el.style.display = "none";
+    }
 
     // ===== Input =====
     const dirMap = {
@@ -1227,10 +1471,10 @@
     // ===== Indítás: ha van mentett token, automatikus belépés =====
     (function init() {
       applyLang();
-      const tok = localStorage.getItem("rfp_token");
-      if (tok) {
+      savedToken = localStorage.getItem("rfp_token") || "";
+      if (savedToken) {
         pendingAuth = { mode: "token", remember: true };
-        connect(() => send({ type: "auth-token", payload: { token: tok, device: "pc" } }));
+        connect(); // az onopen automatikusan elküldi az auth-token üzenetet
       }
     })();
   </script>

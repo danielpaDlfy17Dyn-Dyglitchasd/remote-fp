@@ -15,6 +15,21 @@ const MIME = {
 };
 
 const PUBLIC_ROOT = path.resolve(PUBLIC_DIR);
+const ROOT_DIR = path.resolve(__dirname);
+// Ha a public mappa nincs feltöltve (pl. a GitHub repóban a gyökérben vannak
+// a HTML-ek), ezeket a gyökérből is kiszolgáljuk.
+const ROOT_FILES = new Set(["pc.html", "phone.html"]);
+
+function sendFile(res, filePath, data) {
+  const ext = path.extname(filePath).toLowerCase();
+  const type = MIME[ext] || "application/octet-stream";
+  res.writeHead(200, {
+    "Content-Type": type + (type.startsWith("text/") ? "; charset=utf-8" : ""),
+    "Cache-Control": ext === ".html" ? "no-store" : "public, max-age=300",
+    "X-Content-Type-Options": "nosniff",
+  });
+  res.end(data);
+}
 
 const server = http.createServer((req, res) => {
   let urlPath;
@@ -35,18 +50,19 @@ const server = http.createServer((req, res) => {
   }
 
   fs.readFile(full, (err, data) => {
-    if (err) {
-      res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
-      return res.end("Not found: " + rel);
+    if (!err) return sendFile(res, full, data);
+    // Tartalék: a gyökérben lévő pc.html / phone.html kiszolgálása
+    if (ROOT_FILES.has(rel)) {
+      return fs.readFile(path.join(ROOT_DIR, rel), (err2, data2) => {
+        if (err2) {
+          res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
+          return res.end("Not found: " + rel);
+        }
+        sendFile(res, rel, data2);
+      });
     }
-    const ext = path.extname(full).toLowerCase();
-    const type = MIME[ext] || "application/octet-stream";
-    res.writeHead(200, {
-      "Content-Type": type + (type.startsWith("text/") ? "; charset=utf-8" : ""),
-      "Cache-Control": ext === ".html" ? "no-store" : "public, max-age=300",
-      "X-Content-Type-Options": "nosniff",
-    });
-    res.end(data);
+    res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
+    res.end("Not found: " + rel);
   });
 });
 
@@ -111,6 +127,11 @@ const sockets = new Set(); // minden nyitott WebSocket kapcsolat
 const MAX_ROOMS_PER_OWNER = 3;
 // code -> { code, pass, type, locked, owner, adminWs, members: Map(name -> {ws, device, category}), inGame }
 const rooms = new Map();
+
+// Offline játékosnak küldött meghívások. Amikor a telefon újra bejelentkezik
+// (pl. Render alvás / hálózatváltás után), azonnal megkapja.
+const pendingInvites = new Map(); // name -> { roomCode, from, type, ts }
+const INVITE_TTL = 5 * 60 * 1000;
 
 function normName(v) {
   return String(v || "")
@@ -228,6 +249,20 @@ function autoRejoin(ws) {
   return false;
 }
 
+// Várakozó meghívás kézbesítése bejelentkezés után
+function deliverPendingInvites(ws) {
+  if (!ws || !ws.user) return;
+  const name = ws.user.name;
+  const inv = pendingInvites.get(name);
+  if (!inv) return;
+  pendingInvites.delete(name);
+  if (Date.now() - inv.ts > INVITE_TTL) return;
+  const room = rooms.get(inv.roomCode);
+  if (!room || room.locked) return;
+  if (room.members.has(name)) return;
+  send(ws, { type: "invite", payload: { roomCode: room.code, from: inv.from, type: room.type } });
+}
+
 // Szoba elhagyása adott connection-ből (member ws nullázás, adminWs leválasztás)
 function detachFromRoom(room, ws) {
   if (room.adminWs === ws) room.adminWs = null;
@@ -305,6 +340,12 @@ wss.on("connection", (ws, req) => {
   sockets.add(ws);
 
   ws.on("message", async (raw) => {
+    // Üzenetek sorban dolgozódnak fel: az auth (Redis) ne előzhesse meg a join-roomot.
+    const prev = ws._chain || Promise.resolve();
+    let release;
+    ws._chain = new Promise((r) => (release = r));
+    try { await prev; } catch (e) {}
+    try {
     let data;
     try {
       data = JSON.parse(raw.toString());
@@ -363,6 +404,7 @@ wss.on("connection", (ws, req) => {
         send(ws, { type: "register-ok", payload: { name, token } });
         if (ws.user.device === "phone") autoRejoin(ws);
         else pushRoomList(ws);
+        deliverPendingInvites(ws);
         break;
       }
 
@@ -407,6 +449,7 @@ wss.on("connection", (ws, req) => {
         send(ws, { type: "login-ok", payload: { name, token } });
         if (ws.user.device === "phone") autoRejoin(ws);
         else pushRoomList(ws);
+        deliverPendingInvites(ws);
         break;
       }
 
@@ -427,6 +470,7 @@ wss.on("connection", (ws, req) => {
         send(ws, { type: "auth-ok", payload: { name } });
         if (ws.user.device === "phone") autoRejoin(ws);
         else pushRoomList(ws);
+        deliverPendingInvites(ws);
         break;
       }
 
@@ -590,6 +634,9 @@ wss.on("connection", (ws, req) => {
           rooms.delete(code);
           room.code = newCode;
           rooms.set(newCode, room);
+          for (const [, inv] of pendingInvites) {
+            if (inv.roomCode === code) inv.roomCode = newCode;
+          }
           for (const [, m] of room.members) {
             if (m.ws && m.ws.roomCode === code) m.ws.roomCode = newCode;
           }
@@ -619,6 +666,9 @@ wss.on("connection", (ws, req) => {
         if (ws.roomCode === code) ws.roomCode = null;
         rooms.delete(code);
         unpersistRoom(code);
+        for (const [n, inv] of pendingInvites) {
+          if (inv.roomCode === code) pendingInvites.delete(n);
+        }
         pushRoomList(ws);
         break;
       }
@@ -670,21 +720,19 @@ wss.on("connection", (ws, req) => {
         if (room.locked) return send(ws, { type: "invite-error", payload: "A szoba zárva van." });
         const targetName = normName(data.payload && data.payload.name);
         if (!targetName) return send(ws, { type: "invite-error", payload: "Adj meg nevet." });
-        const targets = socketsOf(targetName);
-        if (!targets.length) {
-          return send(ws, { type: "invite-error", payload: "Nincs online ilyen játékos." });
-        }
         if (room.members.has(targetName)) {
           return send(ws, { type: "invite-error", payload: "Ez a játékos már a szobában van." });
         }
-        let deliver = targets;
-        if (room.type === "lan") {
-          deliver = targets.filter((t) => t.ip === room.adminIp);
-          if (!deliver.length) {
-            return send(ws, { type: "invite-error", payload: "Ez a játékos nem a LAN-odon van." });
-          }
+        const targets = socketsOf(targetName);
+        if (!targets.length) {
+          // A játékos most nincs online (pl. a telefon kapcsolata épp újraindul).
+          // Eltesszük, és amint bejelentkezik, megkapja.
+          pendingInvites.set(targetName, {
+            roomCode: room.code, from: ws.user.name, type: room.type, ts: Date.now(),
+          });
+          return send(ws, { type: "invite-sent", payload: { name: targetName, queued: true } });
         }
-        for (const tw of deliver) {
+        for (const tw of targets) {
           send(tw, { type: "invite", payload: { roomCode: room.code, from: ws.user.name, type: room.type } });
         }
         send(ws, { type: "invite-sent", payload: { name: targetName } });
@@ -823,6 +871,7 @@ wss.on("connection", (ws, req) => {
         break;
       }
     }
+    } finally { release(); }
   });
 
   ws.on("close", () => {
