@@ -82,6 +82,17 @@
     .topbar .netbadge.internet { border-color: rgba(255,255,255,.55); color: #fff; }
     .topbar .netbadge.relay { border-style: dashed; color: var(--muted); }
 
+    #netToast {
+      position: absolute; left: 50%; top: calc(env(safe-area-inset-top) + 60px);
+      transform: translateX(-50%) translateY(-8px);
+      z-index: 30; padding: 9px 16px; border-radius: 12px;
+      background: rgba(8,8,8,.92); border: 1px solid rgba(255,255,255,.5);
+      color: #fff; font-size: 12px; letter-spacing: 1.5px; text-transform: uppercase;
+      text-align: center; max-width: 86vw; pointer-events: none;
+      opacity: 0; transition: opacity .18s ease, transform .18s ease;
+    }
+    #netToast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+
     #gameBackBtn {
       position: absolute; top: 14px; left: 14px; z-index: 10; cursor: pointer;
       padding: 12px 16px; font-size: 16px; font-weight: 700;
@@ -224,6 +235,7 @@
   <!-- ========== KAMERA + VEZÉRLŐPANEL ========== -->
   <div id="view">
     <button id="gameBackBtn" title="Vissza a főmenübe">←</button>
+    <div id="netToast"></div>
     <div class="panel-wrap">
       <div class="topbar"><span class="led" id="led"></span><span class="txt" id="connTxt">Kapcsolódás</span><span class="netbadge" id="netBadge">LAN</span></div>
 
@@ -467,6 +479,8 @@
         cameraStart: "Kamera indítása...", camError: "Kamera hiba: ",
         httpsNeed: " (https kell)",
         dcLost: "A gép kapcsolata megszakadt",
+        switchingNet: "Csatlakozás internethez…", switchingLan: "Visszakapcsolás LAN-ra…",
+        reconnectMsg: "Újracsatlakozás…", netRestored: "Kapcsolat helyreállt",
         nameMin3: "A név min. 3 karakter.", passMin3: "A jelszó min. 3 karakter.",
         online: "Online", offline: "Offline", reconnecting: "Kapcsolódás…",
         sessionExpired: "A munkamenet lejárt. Jelentkezz be újra.",
@@ -498,6 +512,8 @@
         cameraStart: "Starting camera...", camError: "Camera error: ",
         httpsNeed: " (https needed)",
         dcLost: "The PC connection was lost",
+        switchingNet: "Switching to internet…", switchingLan: "Switching back to LAN…",
+        reconnectMsg: "Reconnecting…", netRestored: "Connection restored",
         nameMin3: "Name must be at least 3 characters.", passMin3: "Password must be at least 3 characters.",
         online: "Online", offline: "Offline", reconnecting: "Connecting…",
         sessionExpired: "Session expired. Please log in again.",
@@ -728,6 +744,7 @@
     // ===== Szoba-kilépés / visszatérés (főmenü) =====
     let inRoom = false;
     let joining = false;
+    let roomAutoSwitch = true;
     function updateMainBtns() {
       $("inRoomRow").style.display = inRoom ? "block" : "none";
     }
@@ -749,6 +766,7 @@
     const DEVICE_ICON = { pc: ICON_PC, phone: ICON_PHONE };
 
     function renderWait(st) {
+      roomAutoSwitch = st.autoSwitch !== false;
       const pl = $("wPlayers"), sp = $("wSpectators");
       pl.innerHTML = ""; sp.innerHTML = "";
       // Szoba kép megjelenítése (ha van)
@@ -838,6 +856,7 @@
           break;
         }
         case "game-started": {
+          if (data.payload.autoSwitch !== undefined) roomAutoSwitch = data.payload.autoSwitch !== false;
           if (data.payload.activePlayer === (me && me.name)) {
             startStream();
           } else {
@@ -900,6 +919,26 @@
     let torchOn = false;
     let streamGen = 0;
     let wakeLock = null;
+    // Automatikus hálózatváltás állapota
+    let lastKind = null;
+    let restarting = false;
+    let awaitingRestartAnswer = false;
+    let lastRestartAt = 0;
+    let suppressKindUntil = 0;
+    let discSince = 0;
+    let wasDown = false;
+    let poorLan = 0;
+    let autoWatchTimer = null;
+    let toastTimer = null;
+
+    function showNetToast(text) {
+      const el = $("netToast");
+      if (!el || !text) return;
+      el.textContent = text;
+      el.classList.add("show");
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => el.classList.remove("show"), 2800);
+    }
 
     async function requestWakeLock() {
       try {
@@ -928,6 +967,7 @@
     function cleanupGame() {
       streamGen++;
       stopNetWatch();
+      stopAutoWatch();
       releaseWakeLock();
       if (pc) { try { pc.close(); } catch (e) {} pc = null; }
       if (currentStream) { try { currentStream.getTracks().forEach((t) => t.stop()); } catch (e) {} currentStream = null; }
@@ -936,6 +976,8 @@
       pendingCandidates = [];
       torchOn = false;
       video.srcObject = null;
+      lastKind = null; restarting = false; awaitingRestartAnswer = false;
+      discSince = 0; wasDown = false; poorLan = 0;
       resetControls();
     }
 
@@ -992,16 +1034,31 @@
       pc.onconnectionstatechange = () => {
         if (!pc) return;
         const st = pc.connectionState;
-        connTxt.textContent = st === "connected" ? t("connected")
-          : st === "connecting" ? t("connecting")
-          : st === "disconnected" ? t("dcLost")
-          : "WebRTC: " + st;
-        led.classList.toggle("on", st === "connected");
-        if (st === "connected") startNetWatch();
-        else stopNetWatch();
+        if (st === "connected") {
+          const down = wasDown;
+          wasDown = false; discSince = 0; awaitingRestartAnswer = false;
+          connTxt.textContent = t("connected");
+          led.classList.add("on");
+          startNetWatch();
+          startAutoWatch();
+          if (down) showNetToast(t("netRestored"));
+        } else if (st === "connecting") {
+          connTxt.textContent = t("connecting");
+          led.classList.remove("on");
+        } else if (st === "disconnected" || st === "failed") {
+          wasDown = true;
+          connTxt.textContent = t("dcLost");
+          led.classList.remove("on");
+          // Auto váltásnál figyeljünk tovább, hogy észleljük a visszatérést.
+          if (roomAutoSwitch) { startNetWatch(); startAutoWatch(); }
+        } else {
+          connTxt.textContent = "WebRTC: " + st;
+          led.classList.remove("on");
+        }
       };
       pc.onicecandidate = (e) => { if (e.candidate) send({ type: "signal", payload: { to: "pc", ice: e.candidate } }); };
       stream.getTracks().forEach((t) => pc.addTrack(t, stream));
+      startAutoWatch();
 
       const dc = pc.createDataChannel("control");
       dc.onopen = () => { led.classList.add("on"); connTxt.textContent = t("connected"); };
@@ -1010,7 +1067,16 @@
         try {
           const cmd = JSON.parse(m.data);
           if (cmd.type === "state") handleState(cmd);
-          else if (cmd.type === "net") showNetBadge(cmd.kind);
+          else if (cmd.type === "net") {
+            showNetBadge(cmd.kind);
+            // Ha a LAN-on csomagvesztés van, két minta után váltsunk internetre.
+            if (roomAutoSwitch && cmd.kind === "lan" && (cmd.loss || 0) >= 12) {
+              poorLan++;
+              if (poorLan >= 2) { poorLan = 0; doIceRestart("net", "net"); }
+            } else {
+              poorLan = 0;
+            }
+          }
         } catch (err) {}
       };
 
@@ -1042,16 +1108,75 @@
 
     function handleSignal(s) {
       if (!pc) return;
+      if (s.cmd === "want-restart") {
+        doIceRestart(lastKind === "lan" ? "net" : "lan", lastKind === "lan" ? "net" : "reconnect");
+        return;
+      }
+      if (s.cmd === "switching") {
+        showNetToast(s.dir === "lan" ? t("switchingLan") : s.dir === "net" ? t("switchingNet") : t("reconnectMsg"));
+        return;
+      }
       if (s.sdp && s.sdp.type === "answer") {
         pc.setRemoteDescription(s.sdp).then(() => {
           remoteSet = true;
+          const wasRestart = awaitingRestartAnswer;
+          awaitingRestartAnswer = false;
           for (const c of pendingCandidates) pc.addIceCandidate(c).catch(() => {});
           pendingCandidates = [];
+          if (wasRestart) {
+            connTxt.textContent = pc.connectionState === "connected" ? t("connected") : t("connecting");
+            showNetToast(t("netRestored"));
+          }
         }).catch((e) => { connTxt.textContent = "SDP hiba: " + e.message; });
       } else if (s.ice) {
-        if (remoteSet) pc.addIceCandidate(s.ice).catch(() => {});
+        // Újraindítás közben az új jelöltek az új válasz megérkezéséig várnak.
+        if (remoteSet && !awaitingRestartAnswer) pc.addIceCandidate(s.ice).catch(() => {});
         else pendingCandidates.push(s.ice);
       }
+    }
+
+    // ===== Automatikus hálózatváltás (ICE-újraindítás) =====
+    async function doIceRestart(dir, label) {
+      if (!pc || !roomAutoSwitch || !remoteSet) return;
+      if (restarting || pc.signalingState !== "stable") return;
+      if (Date.now() - lastRestartAt < 6000) return;
+      restarting = true;
+      lastRestartAt = Date.now();
+      suppressKindUntil = Date.now() + 15000;
+      const toLan = dir === "lan";
+      const text = label === "lan" ? t("switchingLan") : label === "net" ? t("switchingNet") : t("reconnectMsg");
+      showNetToast(text);
+      connTxt.textContent = text;
+      send({ type: "signal", payload: { to: "pc", cmd: "switching", dir: label === "lan" ? "lan" : label === "net" ? "net" : "reconnect" } });
+      try {
+        const offer = await pc.createOffer({ iceRestart: true });
+        await pc.setLocalDescription(offer);
+        awaitingRestartAnswer = true;
+        send({ type: "signal", payload: { to: "pc", sdp: pc.localDescription } });
+      } catch (e) {
+        awaitingRestartAnswer = false;
+        connTxt.textContent = t("reconnectMsg");
+      } finally {
+        restarting = false;
+      }
+    }
+
+    function startAutoWatch() {
+      if (autoWatchTimer) return;
+      autoWatchTimer = setInterval(() => {
+        if (!pc || !roomAutoSwitch) return;
+        const st = pc.connectionState;
+        if (st === "disconnected" || st === "failed") {
+          if (!discSince) discSince = Date.now();
+          if (Date.now() - discSince > 4000) doIceRestart(lastKind === "lan" ? "net" : "lan", lastKind === "lan" ? "net" : "reconnect");
+        } else {
+          discSince = 0;
+        }
+      }, 2000);
+    }
+    function stopAutoWatch() {
+      if (autoWatchTimer) { clearInterval(autoWatchTimer); autoWatchTimer = null; }
+      discSince = 0;
     }
 
     // ===== Kapcsolat típusa: LAN / Internet / Relay =====
@@ -1093,6 +1218,16 @@
         if (local.candidateType === "relay" || remote.candidateType === "relay") kind = "relay";
         else if (bothHost || (isPrivateIp(local.address) && isPrivateIp(remote.address))) kind = "lan";
         showNetBadge(kind);
+        // Irányváltás észlelése (LAN ↔ internet); saját újraindítás közben nem.
+        if (roomAutoSwitch && Date.now() > suppressKindUntil) {
+          const prev = lastKind;
+          lastKind = kind;
+          if (prev && prev !== kind && (prev === "lan" || kind === "lan")) {
+            doIceRestart(kind === "lan" ? "lan" : "net", kind === "lan" ? "lan" : "net");
+          }
+        } else {
+          lastKind = kind;
+        }
       } catch (e) {}
     }
     function startNetWatch() {

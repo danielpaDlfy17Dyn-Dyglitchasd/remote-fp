@@ -116,6 +116,16 @@
     #status .netbadge.internet { border-color: rgba(255,255,255,.55); color: #fff; }
     #status .netbadge.relay { border-style: dashed; color: var(--muted); }
 
+    #netToast {
+      position: fixed; left: 50%; top: 120px; transform: translateX(-50%) translateY(-8px);
+      z-index: 9; padding: 10px 20px; border-radius: 12px;
+      background: rgba(10,10,10,.9); border: 1px solid rgba(255,255,255,.45);
+      color: var(--text); font-size: 13px; letter-spacing: 1.5px; text-transform: uppercase;
+      opacity: 0; pointer-events: none;
+      transition: opacity .18s ease, transform .18s ease;
+    }
+    #netToast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+
     #gameBackBtn {
       position: fixed; top: 16px; left: 16px; z-index: 10; cursor: pointer;
       padding: 12px 18px; font-size: 13px; font-weight: 700; letter-spacing: 2px; text-transform: uppercase;
@@ -340,8 +350,10 @@
     <div class="panel">
       <h2 id="netTitle">Hol játszotok?</h2>
       <button class="btn ghost slim" id="netBackBtn" style="width:auto; margin:0 0 14px">← Vissza</button>
+      <div class="btn ghost" id="optAuto" style="margin:0 0 10px; text-align:left; padding-left:18px">Automatikus (ajánlott)</div>
       <div class="btn ghost" id="optNet" style="margin:0 0 10px; text-align:left; padding-left:18px">Világháló (Internet)</div>
-      <div class="btn ghost" id="optLan" style="margin:0; text-align:left; padding-left:18px">Helyi Hálozat (LAN)</div>
+      <div class="btn ghost" id="optLan" style="margin:0; text-align:left; padding-left:18px">Helyi Hálózat (LAN)</div>
+      <div class="hint" id="autoHint" style="margin-top:10px">Automatikus: LAN-on indul, és ha a hálózat gyengül, internetre vált.</div>
       <div id="netFields" style="display:none">
         <div class="field" style="margin-top:18px">
           <label id="roomCodeLabel">Szobakód</label>
@@ -368,6 +380,7 @@
         <button class="btn ghost slim" id="backBtn">← Főmenü</button>
         <span class="chip code" id="roomCodeChip">SZ#----</span>
         <span class="chip" id="roomTypeChip">NET</span>
+        <span class="chip" id="autoChip" style="cursor:pointer" title="Automatikus hálózatváltás">🔄 Auto: BE</span>
         <span class="chip" id="lockChip" style="cursor:pointer">🔓 Nyitva</span>
         <button class="btn ghost slim" id="deleteRoomBtn">Törlés</button>
       </div>
@@ -403,6 +416,7 @@
 
     <button id="gameBackBtn" title="Vissza a főmenübe">← Főmenü</button>
     <div id="status"><span class="led" id="ledConn"></span><span id="connText">Kapcsolódás</span><span class="netbadge" id="netBadge">LAN</span></div>
+    <div id="netToast"></div>
     <div id="crosshair"></div>
 
     <div id="togglebar">
@@ -597,6 +611,11 @@
         invitePlaceholder: "Játékos neve (pl. DYNAMO)", inviteSending: "Hívás küldése...",
         inviteSent: "Meghívás elküldve: ", start: "Indítás",
         connecting: "Kapcsolódás", connected: "Kapcsolódva",
+        auto: "Automatikus (ajánlott)", autoShort: "AUTO",
+        autoHint: "Automatikus: LAN-on indul, és ha a hálózat gyengül, internetre vált.",
+        autoOn: "🔄 Auto: BE", autoOff: "🔄 Auto: KI", autoTitle: "Automatikus hálózatváltás",
+        switchingNet: "Csatlakozás internethez…", switchingLan: "Visszakapcsolás LAN-ra…",
+        reconnectMsg: "Újracsatlakozás…", netRestored: "Kapcsolat helyreállt",
         netLan: "LAN", netInternet: "Internet", netRelay: "Relay",
         clickToControl: "Kattints a vezérléshez", lockSub: "Egér: nézés &nbsp;•&nbsp; ESC: kilépés",
         gameHint: "↑↓←→ / WASD: mozgás &nbsp;•&nbsp; Q/E: elfordulás &nbsp;•&nbsp; R: akció &nbsp;•&nbsp; F/CTRL/Shift: toggle",
@@ -636,6 +655,11 @@
         invitePlaceholder: "Player name (e.g. DYNAMO)", inviteSending: "Sending invite...",
         inviteSent: "Invite sent: ", start: "Start",
         connecting: "Connecting", connected: "Connected",
+        auto: "Automatic (recommended)", autoShort: "AUTO",
+        autoHint: "Automatic: starts on LAN and switches to internet if the network weakens.",
+        autoOn: "🔄 Auto: ON", autoOff: "🔄 Auto: OFF", autoTitle: "Automatic network switching",
+        switchingNet: "Switching to internet…", switchingLan: "Switching back to LAN…",
+        reconnectMsg: "Reconnecting…", netRestored: "Connection restored",
         netLan: "LAN", netInternet: "Internet", netRelay: "Relay",
         clickToControl: "Click to take control", lockSub: "Mouse: look &nbsp;•&nbsp; ESC: exit",
         gameHint: "↑↓←→ / WASD: move &nbsp;•&nbsp; Q/E: rotate &nbsp;•&nbsp; R: action &nbsp;•&nbsp; F/CTRL/Shift: toggle",
@@ -703,8 +727,10 @@
       $("netSub").textContent = t("connType");
       $("netTitle").textContent = t("wherePlay");
       $("netBackBtn").textContent = t("back");
+      $("optAuto").textContent = t("auto");
       $("optNet").textContent = t("internet");
       $("optLan").textContent = t("lan");
+      $("autoHint").textContent = t("autoHint");
       $("roomCodeLabel").textContent = t("roomCode");
       $("roomCodeHint").textContent = t("codeHint");
       $("roomPassLabel").textContent = t("password");
@@ -846,9 +872,10 @@
         case "room-created": {
           roomCode = data.payload.code;
           lastRoomInSession = roomCode;
-          roomType = data.payload.type || "net";
+          roomType = data.payload.type || "auto";
+          roomAutoSwitch = data.payload.autoSwitch !== false;
           $("roomCodeChip").textContent = "SZ#" + roomCode;
-          $("roomTypeChip").textContent = roomType.toUpperCase();
+          $("roomTypeChip").textContent = roomType === "auto" ? t("autoShort") : roomType.toUpperCase();
           $("inviteMsg").textContent = "";
           $("inviteRow").style.display = "none";
           showScreen("lobbyScreen");
@@ -899,6 +926,11 @@
           if (!inGame) return;
           const s = data.payload;
           if (s.to !== "pc") return;
+          if (s.cmd === "switching") {
+            showNetToast(s.dir === "lan" ? t("switchingLan") : s.dir === "net" ? t("switchingNet") : t("reconnectMsg"));
+            return;
+          }
+          if (s.cmd === "switched") { showNetToast(t("netRestored")); return; }
           if (s.sdp && s.sdp.type === "offer") handleOffer(s.sdp);
           else if (s.ice) {
             if (!rtc) return;
@@ -944,9 +976,10 @@
         case "room-ok": {
           roomCode = data.payload.code;
           lastRoomInSession = roomCode;
-          roomType = data.payload.type || "net";
+          roomType = data.payload.type || "auto";
+          roomAutoSwitch = data.payload.autoSwitch !== false;
           $("roomCodeChip").textContent = "SZ#" + roomCode;
-          $("roomTypeChip").textContent = roomType.toUpperCase();
+          $("roomTypeChip").textContent = roomType === "auto" ? t("autoShort") : roomType.toUpperCase();
           $("inviteMsg").textContent = "";
           $("inviteRow").style.display = "none";
           showScreen("lobbyScreen");
@@ -976,7 +1009,7 @@
     }
 
     // ===== Create Room: választó + kód + jelszó =====
-    let roomCode = null, roomType = "net";
+    let roomCode = null, roomType = "auto", roomAutoSwitch = true;
 
     // ===== Dashboard =====
     let myRooms = [];
@@ -990,7 +1023,7 @@
           ${r.image ? `<div class="rt-img" style="background-image:url(${r.image})"></div>` : `<div class="rt-letter">${r.code[0]}</div>`}
           <div class="rt-info">
             <div class="rt-code">${r.code}</div>
-            <div class="rt-meta">${r.type === "lan" ? t("lanShort") : t("netShort")} • ${r.members}${t("members")}${r.locked ? t("lockedTag") : ""}</div>
+            <div class="rt-meta">${r.type === "lan" ? t("lanShort") : r.type === "auto" ? t("autoShort") : t("netShort")} • ${r.members}${t("members")}${r.locked ? t("lockedTag") : ""}</div>
           </div>
           <div class="rt-edit" title="${t("editRoom")}">✎</div>`;
         tile.addEventListener("click", () => {
@@ -1096,18 +1129,25 @@
       $("roomPassInput").value = "";
       showScreen("netScreen");
       // A mezők azonnal láthatók legyenek, ne kelljen külön típust választani.
-      selectType(roomType === "lan" ? "lan" : "net");
+      selectType("auto");
       setTimeout(() => $("roomCodeInput").focus(), 30);
     });
 
     function selectType(type) {
       roomType = type;
+      $("optAuto").classList.toggle("sel", type === "auto");
       $("optNet").classList.toggle("sel", type === "net");
       $("optLan").classList.toggle("sel", type === "lan");
+      const hint = $("autoHint");
+      if (hint) {
+        hint.style.display = type === "auto" ? "block" : "none";
+        hint.textContent = t("autoHint");
+      }
       $("netFields").style.display = "block";
       $("netMsg").textContent = "";
       updateConfirm();
     }
+    $("optAuto").addEventListener("click", () => selectType("auto"));
     $("optNet").addEventListener("click", () => selectType("net"));
     $("optLan").addEventListener("click", () => selectType("lan"));
 
@@ -1133,7 +1173,7 @@
     $("createConfirmBtn").addEventListener("click", () => {
       const code = $("roomCodeInput").value, pass = $("roomPassInput").value;
       if (code.length < 5 || pass.length < 3) return;
-      send({ type: "create-room", payload: { code, pass, type: roomType } });
+      send({ type: "create-room", payload: { code, pass, type: roomType, autoSwitch: true } });
       $("netMsg").className = "msg";
       $("netMsg").textContent = t("creating");
     });
@@ -1172,6 +1212,13 @@
     }
 
     function renderRoomState(st) {
+      lastRoomState = st;
+      roomAutoSwitch = st.autoSwitch !== false;
+      if ($("autoChip")) {
+        $("autoChip").textContent = roomAutoSwitch ? t("autoOn") : t("autoOff");
+        $("autoChip").title = t("autoTitle");
+        $("autoChip").dataset.auto = roomAutoSwitch ? "1" : "0";
+      }
       const pl = $("playersList"), sp = $("spectatorsList");
       pl.innerHTML = ""; sp.innerHTML = "";
       let hasPlayer = false;
@@ -1233,6 +1280,10 @@
       const locked = $("lockChip").dataset.locked === "1";
       send({ type: "lock-room", payload: { code: roomCode, locked: !locked } });
     });
+    $("autoChip").addEventListener("click", () => {
+      if (!roomCode) return;
+      send({ type: "set-auto-switch", payload: { enabled: !roomAutoSwitch } });
+    });
 
     // ===== Játékképernyő =====
     let inGame = false;
@@ -1268,6 +1319,7 @@
       gameEl.style.display = "none";
       inGame = false;
       stopNetWatch();
+      stopConnWatchdog();
       releaseWakeLock();
     }
 
@@ -1285,6 +1337,7 @@
       $("ledConn").classList.remove("on");
       gameEl.style.display = "block";
       inGame = true;
+      startConnWatchdog();
       requestWakeLock();
     }
 
@@ -1301,6 +1354,10 @@
     let rtc = null;
     let dataChannel = null;
     let pendingIce = [];
+    let connWasDown = false;
+    let restartAskAt = 0;
+    let netWatchdogTimer = null;
+    let lastInboundSample = null;
 
     function newRtc() {
       if (rtc) { try { rtc.close(); } catch (e) {} }
@@ -1316,12 +1373,26 @@
       });
       rtc.onconnectionstatechange = () => {
         const st = rtc.connectionState;
-        $("connText").textContent = st === "connected" ? t("connected")
-          : st === "connecting" ? t("connecting")
-          : "WebRTC: " + st;
-        $("ledConn").classList.toggle("on", st === "connected");
-        if (st === "connected") startNetWatch();
-        else stopNetWatch();
+        if (st === "connected") {
+          const wasDown = connWasDown;
+          connWasDown = false;
+          $("connText").textContent = t("connected");
+          $("ledConn").classList.add("on");
+          startNetWatch();
+          if (wasDown) showNetToast(t("netRestored"));
+        } else if (st === "connecting") {
+          $("connText").textContent = t("connecting");
+          $("ledConn").classList.remove("on");
+        } else if (st === "disconnected" || st === "failed") {
+          connWasDown = true;
+          $("connText").textContent = t("reconnectMsg");
+          $("ledConn").classList.remove("on");
+          // Auto váltásnál a jelző maradjon élő, hogy lássuk a visszatérést.
+          if (inGame && roomAutoSwitch) startNetWatch();
+        } else {
+          $("connText").textContent = "WebRTC: " + st;
+          $("ledConn").classList.remove("on");
+        }
       };
       rtc.ontrack = (e) => {
         remoteVideo.srcObject = e.streams[0] || new MediaStream([e.track]);
@@ -1376,13 +1447,42 @@
       el.className = "netbadge " + kind;
       el.textContent = kind === "lan" ? t("netLan") : kind === "relay" ? t("netRelay") : t("netInternet");
     }
+    let toastTimer = null;
+    function showNetToast(text) {
+      const el = $("netToast");
+      if (!el || !text) return;
+      el.textContent = text;
+      el.classList.add("show");
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => el.classList.remove("show"), 2600);
+    }
+    function startConnWatchdog() {
+      stopConnWatchdog();
+      netWatchdogTimer = setInterval(() => {
+        if (!inGame || !rtc || !roomAutoSwitch) return;
+        const st = rtc.connectionState;
+        if (st === "disconnected" || st === "failed") {
+          $("connText").textContent = t("reconnectMsg");
+          // A telefon az ajánlattevő: tőle kérünk ICE-újraindítást.
+          if (Date.now() - restartAskAt > 6000) {
+            restartAskAt = Date.now();
+            showNetToast(t("reconnectMsg"));
+            send({ type: "signal", payload: { to: "phone", cmd: "want-restart" } });
+          }
+        }
+      }, 2000);
+    }
+    function stopConnWatchdog() {
+      if (netWatchdogTimer) { clearInterval(netWatchdogTimer); netWatchdogTimer = null; }
+    }
     async function updateNetBadge() {
       if (!rtc || !inGame) return;
       try {
         const stats = await rtc.getStats();
-        let pair = null, local = null, remote = null;
+        let pair = null, local = null, remote = null, inbound = null;
         stats.forEach((r) => {
           if (r.type === "candidate-pair" && (r.selected || (r.state === "succeeded" && r.nominated))) pair = r;
+          if (r.type === "inbound-rtp" && (r.kind === "video" || r.mediaType === "video")) inbound = r;
         });
         if (!pair) return;
         stats.forEach((r) => {
@@ -1397,12 +1497,24 @@
         if (local.candidateType === "relay" || remote.candidateType === "relay") kind = "relay";
         else if (bothHost || (isPrivateIp(local.address) && isPrivateIp(remote.address))) kind = "lan";
         showNetBadge(kind);
-        sendCommand({ type: "net", kind });
+        // Csomagvesztés mérése (a telefon ennek alapján vált internetre, ha gyengül a LAN).
+        let loss = 0;
+        if (inbound) {
+          const lost = inbound.packetsLost || 0;
+          const recv = inbound.packetsReceived || 0;
+          if (lastInboundSample) {
+            const dLost = lost - lastInboundSample.lost;
+            const dRecv = recv - lastInboundSample.recv;
+            if (dLost + dRecv >= 60) loss = Math.round((dLost * 100) / (dLost + dRecv));
+          }
+          lastInboundSample = { lost, recv };
+        }
+        sendCommand({ type: "net", kind, loss });
       } catch (e) {}
     }
     function startNetWatch() {
-      stopNetWatch();
       updateNetBadge();
+      if (netTimer) return;
       netTimer = setInterval(updateNetBadge, 3000);
     }
     function stopNetWatch() {

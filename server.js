@@ -206,6 +206,7 @@ function roomState(room) {
   }
   return {
     code: room.code, type: room.type, locked: room.locked, inGame: room.inGame,
+    autoSwitch: room.autoSwitch !== false,
     image: room.image || null,
     members, activePlayer: activePlayer(room),
   };
@@ -223,7 +224,7 @@ function pushRoomList(ws) {
   const list = [];
   for (const [, r] of rooms) {
     if (r.owner === ws.user.name) {
-      list.push({ code: r.code, type: r.type, locked: r.locked, members: r.members.size, pass: r.pass, image: r.image || null });
+      list.push({ code: r.code, type: r.type, locked: r.locked, members: r.members.size, pass: r.pass, image: r.image || null, autoSwitch: r.autoSwitch !== false });
     }
   }
   send(ws, { type: "my-rooms", payload: { rooms: list } });
@@ -241,7 +242,7 @@ function autoRejoin(ws) {
     if (m) {
       m.ws = ws;
       ws.roomCode = code;
-      send(ws, { type: "room-ok", payload: { code, type: r.type } });
+      send(ws, { type: "room-ok", payload: { code, type: r.type, autoSwitch: r.autoSwitch !== false } });
       broadcastRoom(r, "room-state", roomState(r));
       return true;
     }
@@ -289,6 +290,7 @@ function roomToJSON(room) {
   }
   return JSON.stringify({
     code: room.code, pass: room.pass, type: room.type,
+    autoSwitch: room.autoSwitch !== false,
     locked: room.locked, owner: room.owner, adminIp: room.adminIp || "",
     image: room.image || null,
     members,
@@ -317,6 +319,7 @@ async function loadRooms() {
         const r = JSON.parse(raw);
         const room = {
           code: r.code, pass: r.pass, type: r.type,
+          autoSwitch: r.autoSwitch !== false,
           locked: !!r.locked, owner: r.owner,
           adminWs: null, adminIp: r.adminIp || "",
           members: new Map(),
@@ -479,7 +482,9 @@ wss.on("connection", (ws, req) => {
         if (!ws.user) return send(ws, { type: "room-error", payload: "Előbb jelentkezz be." });
         const code = normCode(data.payload && data.payload.code);
         const pass = String((data.payload && data.payload.pass) || "");
-        const type = (data.payload && data.payload.type) === "lan" ? "lan" : "net";
+        const typeRaw = data.payload && data.payload.type;
+        const type = typeRaw === "lan" || typeRaw === "net" ? typeRaw : "auto";
+        const autoSwitch = data.payload && data.payload.autoSwitch === false ? false : true;
         if (code.length < 5) {
           return send(ws, { type: "room-error", payload: "A kód min. 5 betű legyen (angol abc)." });
         }
@@ -502,6 +507,7 @@ wss.on("connection", (ws, req) => {
         }
         const room = {
           code, pass, type,
+          autoSwitch,
           locked: false,
           owner: ws.user.name,
           adminWs: ws,
@@ -513,7 +519,7 @@ wss.on("connection", (ws, req) => {
         rooms.set(code, room);
         persistRoom(room);
         ws.roomCode = code;
-        send(ws, { type: "room-created", payload: { code, type } });
+        send(ws, { type: "room-created", payload: { code, type, autoSwitch } });
         broadcastRoom(room, "room-state", roomState(room));
         pushRoomList(ws);
         break;
@@ -541,7 +547,7 @@ wss.on("connection", (ws, req) => {
         if (m) m.ws = ws;
         else room.members.set(ws.user.name, { ws, device: ws.user.device, category: "Játékosok" });
         ws.roomCode = code;
-        send(ws, { type: "room-ok", payload: { code, type: room.type } });
+        send(ws, { type: "room-ok", payload: { code, type: room.type, autoSwitch: room.autoSwitch !== false } });
         broadcastRoom(room, "room-state", roomState(room));
         break;
       }
@@ -577,6 +583,19 @@ wss.on("connection", (ws, req) => {
         const room = rooms.get(code);
         if (!room || room.owner !== ws.user.name) return;
         room.locked = !!(data.payload && data.payload.locked);
+        persistRoom(room);
+        broadcastRoom(room, "room-state", roomState(room));
+        pushRoomListToOwner(room);
+        break;
+      }
+
+      // Automatikus hálózatváltás ki/be (csak tulaj)
+      case "set-auto-switch": {
+        if (!ws.user) return;
+        const code = ws.roomCode || normCode(data.payload && data.payload.code);
+        const room = rooms.get(code);
+        if (!room || room.owner !== ws.user.name) return;
+        room.autoSwitch = !!(data.payload && data.payload.enabled);
         persistRoom(room);
         broadcastRoom(room, "room-state", roomState(room));
         pushRoomListToOwner(room);
@@ -705,9 +724,9 @@ wss.on("connection", (ws, req) => {
         room.members.set(ws.user.name, { ws, device: ws.user.device, category });
         persistRoom(room);
         ws.roomCode = code;
-        send(ws, { type: "room-ok", payload: { code, type: room.type } });
+        send(ws, { type: "room-ok", payload: { code, type: room.type, autoSwitch: room.autoSwitch !== false } });
         broadcastRoom(room, "room-state", roomState(room));
-        if (room.inGame) send(ws, { type: "game-started", payload: { activePlayer: activePlayer(room) } });
+        if (room.inGame) send(ws, { type: "game-started", payload: { activePlayer: activePlayer(room), autoSwitch: room.autoSwitch !== false } });
         pushRoomListToOwner(room);
         break;
       }
@@ -763,9 +782,9 @@ wss.on("connection", (ws, req) => {
         if (existing) {
           existing.ws = ws;
           ws.roomCode = code;
-          send(ws, { type: "room-ok", payload: { code, type: room.type } });
+          send(ws, { type: "room-ok", payload: { code, type: room.type, autoSwitch: room.autoSwitch !== false } });
           broadcastRoom(room, "room-state", roomState(room));
-          if (room.inGame) send(ws, { type: "game-started", payload: { activePlayer: activePlayer(room) } });
+          if (room.inGame) send(ws, { type: "game-started", payload: { activePlayer: activePlayer(room), autoSwitch: room.autoSwitch !== false } });
           return;
         }
         let category = "Nézők";
@@ -773,9 +792,9 @@ wss.on("connection", (ws, req) => {
         room.members.set(ws.user.name, { ws, device: ws.user.device, category });
         persistRoom(room);
         ws.roomCode = code;
-        send(ws, { type: "room-ok", payload: { code, type: room.type } });
+        send(ws, { type: "room-ok", payload: { code, type: room.type, autoSwitch: room.autoSwitch !== false } });
         broadcastRoom(room, "room-state", roomState(room));
-        if (room.inGame) send(ws, { type: "game-started", payload: { activePlayer: activePlayer(room) } });
+        if (room.inGame) send(ws, { type: "game-started", payload: { activePlayer: activePlayer(room), autoSwitch: room.autoSwitch !== false } });
         pushRoomListToOwner(room);
         break;
       }
@@ -827,7 +846,7 @@ wss.on("connection", (ws, req) => {
         const active = activePlayer(room);
         if (!active) return send(ws, { type: "room-error", payload: "Nincs elérhető játékos a szobában." });
         room.inGame = true;
-        broadcastRoom(room, "game-started", { activePlayer: active });
+        broadcastRoom(room, "game-started", { activePlayer: active, autoSwitch: room.autoSwitch !== false });
         break;
       }
 
