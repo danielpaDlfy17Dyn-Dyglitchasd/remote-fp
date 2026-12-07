@@ -17,11 +17,14 @@
 
     .screen {
       height: 100vh; display: none; flex-direction: column;
-      align-items: center; justify-content: center; padding: 24px clamp(20px, 3vw, 48px);
+      align-items: center; justify-content: flex-start; padding: 24px clamp(20px, 3vw, 48px);
       background: radial-gradient(120% 120% at 50% 20%, #0a0a0a 0%, #000 70%);
-      position: relative;
+      position: relative; overflow-y: auto; overflow-x: hidden;
     }
     .screen.active { display: flex; }
+    /* Ha befér, középen van; ha nem, felülről indul és görgethető. */
+    .screen > .brand { margin-top: auto; }
+    .screen > .panel { margin-bottom: auto; }
 
     .brand { text-align: center; margin-bottom: 30px; }
     .brand .fp { font-size: 27px; font-weight: 800; letter-spacing: 4px; }
@@ -43,6 +46,9 @@
     .btn:hover { background: #e0e0e0; box-shadow: 0 0 20px var(--glow); }
     .btn:disabled { opacity: .35; cursor: not-allowed; }
     .btn.ghost { background: none; border: 1px solid var(--line); color: var(--text); margin-top: 10px; }
+    /* A két nyelv-gomb akkor is különüljön el, ha az angol az aktív. */
+    #langHu { margin-top: 0; }
+    #langEn { margin-top: 10px; }
     .btn.ghost:hover { border-color: var(--line-bright); box-shadow: none; }
     .btn.ghost.sel { background: var(--text); color: #000; border-color: var(--text); box-shadow: 0 0 20px var(--glow); }
     .btn.big { padding: 18px; font-size: 17px; }
@@ -98,6 +104,26 @@
     .btn.start:disabled { background: var(--panel-2); color: var(--muted); border: 1px solid var(--line); box-shadow: none; }
     .btn.slim { width: auto; padding: 12px 20px; }
     #lobbyScreen .btn.slim { font-size: clamp(12px, .75vw, 15px); }
+    /* Meghívás gomb: letisztult pirula, körben plusszal. */
+    #inviteBtn {
+      display: inline-flex; align-items: center; gap: 10px;
+      width: auto; padding: 10px 20px 10px 14px;
+      border-radius: 999px; border: 1px solid var(--line-bright);
+      background: linear-gradient(180deg, #171717, #0b0b0b);
+      letter-spacing: 2px; color: var(--text);
+      transition: border-color .15s ease, box-shadow .15s ease, transform .15s ease, background .15s ease;
+    }
+    #inviteBtn::before {
+      content: "+"; display: inline-flex; align-items: center; justify-content: center;
+      width: 22px; height: 22px; border-radius: 50%;
+      background: rgba(255,255,255,.1); border: 1px solid rgba(255,255,255,.28);
+      font-size: 16px; font-weight: 400; line-height: 1; padding-bottom: 1px;
+    }
+    #inviteBtn:hover {
+      border-color: #fff; background: linear-gradient(180deg, #1d1d1d, #0d0d0d);
+      box-shadow: 0 0 26px rgba(255,255,255,.16); transform: translateY(-1px);
+    }
+    #inviteBtn:active { transform: translateY(0); }
     .invite-row { display: flex; gap: 8px; }
     .invite-row input {
       flex: 1; background: var(--panel-2); border: 1px solid var(--line); color: var(--text);
@@ -220,7 +246,10 @@
       background: rgba(0,0,0,.75); backdrop-filter: blur(3px);
     }
     #editPopup.show { display: flex; }
-    .btn.danger { background: none; border: 1px solid #ff5c5c; color: #ff5c5c; }
+    .edit-img-row { display: flex; align-items: center; gap: 12px; }
+    .edit-img-btns { display: flex; flex-direction: column; gap: 8px; flex: 1; min-width: 0; }
+    .edit-img-row .btn { width: 100%; margin: 0; padding: 8px 10px; font-size: 12px; letter-spacing: 1.5px; white-space: nowrap; }
+    .btn.danger { background: none; border: 1px solid #ff5c5c; color: #ff5c5c; margin-top: 10px; }
     .btn.danger:hover { background: rgba(255,92,92,.12); border-color: #ff8080; box-shadow: none; }
     .room-tile.add { justify-content: center; border-style: dashed; }
     .room-tile.add:hover { justify-content: center; }
@@ -319,10 +348,12 @@
       <h2 id="editTitle">Szoba szerkesztése</h2>
       <div class="field">
         <label id="editImgLabel">Szoba képe</label>
-        <div style="display:flex; align-items:center; gap:12px">
+        <div class="edit-img-row">
           <div id="editImgPreview" style="width:56px;height:56px;border-radius:8px;background-color:var(--panel-2);border:1px solid var(--line);background-size:cover;background-position:center;flex-shrink:0"></div>
-          <button class="btn ghost slim" id="editImgBtn" style="width:auto; margin:0">Kép feltöltése</button>
-          <button class="btn ghost slim" id="editImgClearBtn" style="width:auto; margin:0">Kép törlése</button>
+          <div class="edit-img-btns">
+            <button class="btn ghost slim" id="editImgBtn">Kép feltöltése</button>
+            <button class="btn ghost slim" id="editImgClearBtn">Kép törlése</button>
+          </div>
           <input type="file" id="editImgFile" accept="image/*" style="display:none" />
         </div>
       </div>
@@ -464,7 +495,7 @@
       d.textContent = "HIBA: " + (e.reason && e.reason.message ? e.reason.message : e.reason);
       document.body.appendChild(d);
     });
-    const VER = "v10";
+    const VER = "v11";
     const vd = document.createElement("div");
     vd.style.cssText = "position:fixed;bottom:2px;right:6px;font-size:9px;color:#555;z-index:99;";
     vd.textContent = VER;
@@ -620,7 +651,7 @@
         open: "🔓 Nyitva", closed: "🔒 Zárva", del: "Törlés",
         players: "Játékosok", spectators: "Nézők",
         waitingPlayer: "Várakozás játékosra...", readyToStart: "Készen áll az indításra",
-        invite: "+ Játékos meghívása", call: "Hívás",
+        invite: "Játékos meghívása", call: "Hívás",
         invitePlaceholder: "Játékos neve (pl. DYNAMO)", inviteSending: "Hívás küldése...",
         inviteSent: "Meghívás elküldve: ", start: "Indítás",
         connecting: "Kapcsolódás", connected: "Kapcsolódva",
@@ -664,7 +695,7 @@
         open: "🔓 Open", closed: "🔒 Locked", del: "Delete",
         players: "Players", spectators: "Spectators",
         waitingPlayer: "Waiting for a player...", readyToStart: "Ready to start",
-        invite: "+ Invite a player", call: "Invite",
+        invite: "Invite a player", call: "Invite",
         invitePlaceholder: "Player name (e.g. DYNAMO)", inviteSending: "Sending invite...",
         inviteSent: "Invite sent: ", start: "Start",
         connecting: "Connecting", connected: "Connected",
