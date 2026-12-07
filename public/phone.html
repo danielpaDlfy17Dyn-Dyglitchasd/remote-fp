@@ -67,6 +67,7 @@
     .member .m-dev svg { width: 14px; height: 14px; stroke: currentColor; fill: none; stroke-width: 1.8; }
     .member .m-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: clamp(12px, 3.6vw, 14px); font-weight: 600; }
     .member .m-tag { font-size: 10px; color: var(--muted); text-transform: uppercase; flex-shrink: 0; }
+    #wPlayers, #wSpectators { display: flex; flex-direction: column; gap: clamp(6px, 1.2vh, 10px); }
 
     #waitBackBtn { top: calc(env(safe-area-inset-top) + 12px); left: calc(env(safe-area-inset-left) + 12px); }
 
@@ -402,7 +403,7 @@
       d.textContent = "HIBA: " + (e.reason && e.reason.message ? e.reason.message : e.reason);
       document.body.appendChild(d);
     });
-    const VER = "v10";
+    const VER = "v11";
     const vd = document.createElement("div");
     vd.style.cssText = "position:fixed;bottom:2px;right:6px;font-size:9px;color:#555;z-index:99;pointer-events:none;";
     vd.textContent = VER;

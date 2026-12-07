@@ -17,7 +17,7 @@
 
     .screen {
       height: 100vh; display: none; flex-direction: column;
-      align-items: center; justify-content: center; padding: 24px;
+      align-items: center; justify-content: center; padding: 24px clamp(20px, 3vw, 48px);
       background: radial-gradient(120% 120% at 50% 20%, #0a0a0a 0%, #000 70%);
       position: relative;
     }
@@ -62,17 +62,19 @@
 
     /* ===== VÁRÓSZOBA ===== */
     .lobby-wrap {
-      width: 100%; max-width: 900px; height: 100%;
-      display: flex; flex-direction: column; gap: 14px; padding: 20px 0;
+      width: 100%; max-width: none; height: 100%;
+      display: flex; flex-direction: column; gap: clamp(12px, 1.6vh, 20px);
+      padding: clamp(8px, 1.4vh, 16px) clamp(8px, 1.2vw, 20px);
     }
-    .lobby-top { display: flex; gap: 10px; align-items: center; }
+    .lobby-top { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+    #deleteRoomBtn { margin-left: auto; }
     .chip {
-      font-size: 12px; letter-spacing: 2px; padding: 6px 16px; border-radius: 20px;
+      font-size: clamp(11px, .7vw, 14px); letter-spacing: 2px; padding: 6px 16px; border-radius: 20px;
       background: var(--panel-2); border: 1px solid var(--line); color: var(--dim);
     }
     .chip.code { color: var(--text); font-weight: 700; }
-    .lobby-main { flex: 1; display: flex; gap: 20px; min-height: 0; }
-    .lobby-left { width: 300px; display: flex; flex-direction: column; gap: 8px; overflow-y: auto; }
+    .lobby-main { flex: 1; display: grid; grid-template-columns: minmax(300px, 32vw) minmax(0, 1fr); gap: clamp(20px, 3.5vw, 60px); min-height: 0; }
+    .lobby-left { width: auto; min-width: 0; display: flex; flex-direction: column; gap: 8px; overflow-y: auto; }
     .cat-title {
       font-size: 11px; letter-spacing: 3px; text-transform: uppercase;
       color: var(--muted); font-weight: 700; margin: 8px 0 2px;
@@ -83,22 +85,31 @@
       border-radius: 10px; padding: 12px 14px; cursor: pointer; transition: all .12s ease;
     }
     .member:hover { border-color: var(--line-bright); }
-    .member .m-name { flex: 1; font-size: 14px; font-weight: 600; letter-spacing: 1px; }
-    .member .m-dev { display: flex; align-items: center; justify-content: center; width: 26px; height: 26px; border-radius: 6px; background: var(--panel); border: 1px solid var(--line); color: var(--dim); }
+    .member .m-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: clamp(13px, .85vw, 17px); font-weight: 600; letter-spacing: 1px; }
+    .member .m-dev { display: flex; align-items: center; justify-content: center; width: 26px; height: 26px; border-radius: 6px; background: var(--panel); border: 1px solid var(--line); color: var(--dim); flex-shrink: 0; }
     .member .m-dev svg { width: 14px; height: 14px; stroke: currentColor; fill: none; stroke-width: 1.8; }
-    .member .m-tag { font-size: 10px; letter-spacing: 1px; color: var(--muted); text-transform: uppercase; }
+    .member .m-tag { font-size: 10px; letter-spacing: 1px; color: var(--muted); text-transform: uppercase; flex-shrink: 0; }
+    /* A játékos- és nézősávok között mindig legyen hézag. */
+    #playersList, #spectatorsList { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 10px; }
     .lobby-center { flex: 1; display: flex; align-items: center; justify-content: center; }
-    #waitText { font-size: 18px; font-weight: 700; letter-spacing: 4px; text-transform: uppercase; color: var(--dim); text-align: center; }
+    #waitText { font-size: clamp(18px, 2vw, 34px); font-weight: 700; letter-spacing: 4px; text-transform: uppercase; color: var(--dim); text-align: center; }
     .lobby-bottom { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
-    .btn.start { width: auto; padding: 14px 34px; }
+    .btn.start { width: auto; padding: 14px clamp(24px, 2.4vw, 44px); font-size: clamp(14px, .9vw, 17px); }
     .btn.start:disabled { background: var(--panel-2); color: var(--muted); border: 1px solid var(--line); box-shadow: none; }
     .btn.slim { width: auto; padding: 12px 20px; }
+    #lobbyScreen .btn.slim { font-size: clamp(12px, .75vw, 15px); }
     .invite-row { display: flex; gap: 8px; }
     .invite-row input {
       flex: 1; background: var(--panel-2); border: 1px solid var(--line); color: var(--text);
       padding: 12px 14px; border-radius: 8px; font-size: 14px; outline: none; letter-spacing: 2px; font-family: inherit;
     }
     .invite-row input:focus { border-color: var(--line-bright); }
+
+    /* Keskenyebb ablakban a lista és a középső rész egymás alá kerül. */
+    @media (max-width: 900px) {
+      .lobby-main { grid-template-columns: minmax(0, 1fr); }
+      .lobby-center { min-height: 110px; }
+    }
 
     /* ===== JÁTÉK (fullscreen kamera) ===== */
     #remote { width: 100%; height: 100%; object-fit: cover; display: block; background: #000; }
@@ -133,6 +144,8 @@
       border-radius: 10px; backdrop-filter: blur(4px); transition: all .15s ease;
     }
     #gameBackBtn:hover { color: var(--text); border-color: rgba(255,255,255,.5); background: rgba(10,10,10,.8); }
+    /* Játék közben (egérzár alatt) ne látszódjon, csak ESC után. */
+    #gameBackBtn.hidden { display: none; }
 
     #togglebar { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); z-index: 8; display: flex; gap: 8px; pointer-events: none; }
     .toggle-chip { padding: 7px 16px; border-radius: 30px; font-size: 12px; font-weight: 700; letter-spacing: 2px; background: rgba(10,10,10,.5); border: 1px solid rgba(255,255,255,.2); color: var(--muted); backdrop-filter: blur(4px); transition: all .12s ease; }
@@ -451,7 +464,7 @@
       d.textContent = "HIBA: " + (e.reason && e.reason.message ? e.reason.message : e.reason);
       document.body.appendChild(d);
     });
-    const VER = "v9";
+    const VER = "v10";
     const vd = document.createElement("div");
     vd.style.cssText = "position:fixed;bottom:2px;right:6px;font-size:9px;color:#555;z-index:99;";
     vd.textContent = VER;
@@ -1333,6 +1346,7 @@
       refreshToggles();
       newRtc();
       $("lockOverlay").classList.remove("hidden");
+      $("gameBackBtn").classList.remove("hidden");
       $("connText").textContent = t("connecting");
       $("ledConn").classList.remove("on");
       gameEl.style.display = "block";
@@ -1570,6 +1584,7 @@
     document.addEventListener("pointerlockchange", () => {
       locked = document.pointerLockElement === remoteVideo;
       lockOverlay.classList.toggle("hidden", locked);
+      $("gameBackBtn").classList.toggle("hidden", locked);
       if (!locked) { frameDx = 0; frameDy = 0; mouse.LMB = false; mouse.RMB = false; }
     });
     document.addEventListener("mousemove", (e) => {
