@@ -104,24 +104,21 @@
     .btn.start:disabled { background: var(--panel-2); color: var(--muted); border: 1px solid var(--line); box-shadow: none; }
     .btn.slim { width: auto; padding: 12px 20px; }
     #lobbyScreen .btn.slim { font-size: clamp(12px, .75vw, 15px); }
-    /* Meghívás gomb: letisztult pirula, körben plusszal. */
+    /* Meghívás gomb: letisztult pirula, pontosan középre rajzolt plusszal. */
     #inviteBtn {
-      display: inline-flex; align-items: center; gap: 10px;
-      width: auto; padding: 10px 20px 10px 14px;
+      display: inline-flex; align-items: center; justify-content: center; gap: 10px;
+      width: auto; padding: 12px 22px;
       border-radius: 999px; border: 1px solid var(--line-bright);
       background: linear-gradient(180deg, #171717, #0b0b0b);
       letter-spacing: 2px; color: var(--text);
       transition: border-color .15s ease, box-shadow .15s ease, transform .15s ease, background .15s ease;
     }
+    /* A plusz két vékony vonalból áll, így mindig pontosan középen van. */
     #inviteBtn::before {
-      content: ""; flex-shrink: 0;
-      width: 22px; height: 22px; border-radius: 50%;
-      border: 1px solid rgba(255,255,255,.28);
-      /* A plusz két vékony vonalból áll, így pontosan középen van. */
+      content: ""; flex-shrink: 0; width: 14px; height: 14px;
       background:
-        linear-gradient(#fff, #fff) center / 9px 1.5px no-repeat,
-        linear-gradient(#fff, #fff) center / 1.5px 9px no-repeat,
-        rgba(255,255,255,.1);
+        linear-gradient(#fff, #fff) center / 14px 2px no-repeat,
+        linear-gradient(#fff, #fff) center / 2px 14px no-repeat;
     }
     #inviteBtn:hover {
       border-color: #fff; background: linear-gradient(180deg, #1d1d1d, #0d0d0d);
@@ -500,7 +497,7 @@
       d.textContent = "HIBA: " + (e.reason && e.reason.message ? e.reason.message : e.reason);
       document.body.appendChild(d);
     });
-    const VER = "v12";
+    const VER = "v13";
     const vd = document.createElement("div");
     vd.style.cssText = "position:fixed;bottom:2px;right:6px;font-size:9px;color:#555;z-index:99;";
     vd.textContent = VER;
@@ -1293,7 +1290,7 @@
     $("inviteBtn").addEventListener("click", () => {
       const row = $("inviteRow");
       row.style.display = row.style.display === "none" ? "flex" : "none";
-      if (row.style.display === "flex") $("inviteName").focus();
+      if (row.style.display === "flex") setTimeout(() => $("inviteName").focus(), 0);
     });
     $("inviteGo").addEventListener("click", () => {
       const name = $("inviteName").value.trim();
@@ -1356,6 +1353,10 @@
 
     // Teljes helyi takarítás játék után (WebRTC, kamera, input, pointer lock)
     function leaveGameLocal() {
+      // Először engedjük el a játék állapotát, hogy egy későbbi hiba se
+      // ragassza be a billentyűzetet a játék módba.
+      inGame = false;
+      gameEl.style.display = "none";
       if (document.pointerLockElement) { try { document.exitPointerLock(); } catch (e) {} }
       if (rtc) { try { rtc.close(); } catch (e) {} rtc = null; }
       dataChannel = null;
@@ -1365,10 +1366,8 @@
       for (const k in toggles) toggles[k] = false;
       mouse.LMB = false; mouse.RMB = false;
       frameDx = 0; frameDy = 0;
-      gameEl.style.display = "none";
-      inGame = false;
-      stopNetWatch();
-      stopConnWatchdog();
+      try { stopNetWatch(); } catch (e) {}
+      try { stopConnWatchdog(); } catch (e) {}
       releaseWakeLock();
     }
 
@@ -1592,6 +1591,9 @@
     }
 
     window.addEventListener("keydown", (e) => {
+      // Gépelés közben (beviteli mezőben) soha ne nyeld el a billentyűket.
+      const el = e.target;
+      if (el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.isContentEditable)) return;
       if (!inGame) return;
       const d = keyToDir(e.code);
       if (d) { held[d] = true; e.preventDefault(); return; }
