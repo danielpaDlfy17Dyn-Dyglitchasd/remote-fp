@@ -69,7 +69,11 @@
     .member .m-tag { font-size: 10px; color: var(--muted); text-transform: uppercase; flex-shrink: 0; }
     #wPlayers, #wSpectators { display: flex; flex-direction: column; gap: clamp(6px, 1.2vh, 10px); }
 
-    #waitBackBtn { top: calc(env(safe-area-inset-top) + 12px); left: calc(env(safe-area-inset-left) + 12px); }
+    #waitBackBtn { position: absolute; width: auto; padding: 8px 16px; top: calc(env(safe-area-inset-top) + 12px); left: calc(env(safe-area-inset-left) + 12px); }
+    /* Álló telefonon a vissza gomb a cím fölé kerül, hogy ne takarja azt. */
+    @media (orientation: portrait) {
+      #waitBackBtn { position: static; align-self: flex-start; margin-bottom: clamp(2px, 1vh, 6px); }
+    }
 
     /* ===== Meghívás felugró ===== */
     #invitePopup {
@@ -306,7 +310,7 @@
 
   <!-- ========== VÁRAKOZÓ KÉPERNYŐ ========== -->
   <div class="screen" id="waitScreen">
-    <button class="btn ghost slim" id="waitBackBtn" style="position:absolute; width:auto; padding:8px 16px">←</button>
+    <button class="btn ghost slim" id="waitBackBtn">←</button>
     <div class="wait-wrap">
       <div id="roomImgWrap"><div id="roomImg"></div></div>
       <div class="wait-title" id="waitText">Várakozás az indításra...</div>
@@ -403,7 +407,7 @@
       d.textContent = "HIBA: " + (e.reason && e.reason.message ? e.reason.message : e.reason);
       document.body.appendChild(d);
     });
-    const VER = "v11";
+    const VER = "v12";
     const vd = document.createElement("div");
     vd.style.cssText = "position:fixed;bottom:2px;right:6px;font-size:9px;color:#555;z-index:99;pointer-events:none;";
     vd.textContent = VER;
