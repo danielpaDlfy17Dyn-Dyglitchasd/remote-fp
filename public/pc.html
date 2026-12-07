@@ -95,8 +95,8 @@
     .member .m-dev { display: flex; align-items: center; justify-content: center; width: 26px; height: 26px; border-radius: 6px; background: var(--panel); border: 1px solid var(--line); color: var(--dim); flex-shrink: 0; }
     .member .m-dev svg { width: 14px; height: 14px; stroke: currentColor; fill: none; stroke-width: 1.8; }
     .member .m-tag { font-size: 10px; letter-spacing: 1px; color: var(--muted); text-transform: uppercase; flex-shrink: 0; }
-    /* A játékos- és nézősávok között mindig legyen hézag. */
-    #playersList, #spectatorsList { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 10px; }
+    /* A játékos- és nézősávok egymás alatt, oszlopban. */
+    #playersList, #spectatorsList { display: flex; flex-direction: column; gap: 10px; }
     .lobby-center { flex: 1; display: flex; align-items: center; justify-content: center; }
     #waitText { font-size: clamp(18px, 2vw, 34px); font-weight: 700; letter-spacing: 4px; text-transform: uppercase; color: var(--dim); text-align: center; }
     .lobby-bottom { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
@@ -114,10 +114,14 @@
       transition: border-color .15s ease, box-shadow .15s ease, transform .15s ease, background .15s ease;
     }
     #inviteBtn::before {
-      content: "+"; display: inline-flex; align-items: center; justify-content: center;
+      content: ""; flex-shrink: 0;
       width: 22px; height: 22px; border-radius: 50%;
-      background: rgba(255,255,255,.1); border: 1px solid rgba(255,255,255,.28);
-      font-size: 16px; font-weight: 400; line-height: 1; padding-bottom: 1px;
+      border: 1px solid rgba(255,255,255,.28);
+      /* A plusz két vékony vonalból áll, így pontosan középen van. */
+      background:
+        linear-gradient(#fff, #fff) center / 9px 1.5px no-repeat,
+        linear-gradient(#fff, #fff) center / 1.5px 9px no-repeat,
+        rgba(255,255,255,.1);
     }
     #inviteBtn:hover {
       border-color: #fff; background: linear-gradient(180deg, #1d1d1d, #0d0d0d);
@@ -145,7 +149,8 @@
     #crosshair::before { left: 50%; top: 0; width: 2px; height: 100%; transform: translateX(-50%); }
     #crosshair::after { top: 50%; left: 0; height: 2px; width: 100%; transform: translateY(-50%); }
 
-    #status { position: fixed; top: 68px; left: 16px; z-index: 8; display: flex; align-items: center; gap: 8px; padding: 6px 14px; border: 1px solid rgba(255,255,255,.15); border-radius: 30px; background: rgba(10,10,10,.5); backdrop-filter: blur(4px); font-size: 11px; letter-spacing: 2px; text-transform: uppercase; color: var(--dim); }
+    /* Felül középen, hogy játék közben is látszódjon (a Főmenü gomb ilyenkor rejtve). */
+    #status { position: fixed; top: 16px; left: 50%; transform: translateX(-50%); z-index: 9; display: flex; align-items: center; gap: 8px; padding: 6px 14px; border: 1px solid rgba(255,255,255,.15); border-radius: 30px; background: rgba(10,10,10,.5); backdrop-filter: blur(4px); font-size: 11px; letter-spacing: 2px; text-transform: uppercase; color: var(--dim); }
     #status .led { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
     #status .led.on { background: #fff; box-shadow: 0 0 10px var(--glow); }
     #status .netbadge { display: none; padding: 2px 9px; border-radius: 20px; font-size: 10px; font-weight: 700; letter-spacing: 1.5px; border: 1px solid rgba(255,255,255,.25); color: var(--dim); }
@@ -495,7 +500,7 @@
       d.textContent = "HIBA: " + (e.reason && e.reason.message ? e.reason.message : e.reason);
       document.body.appendChild(d);
     });
-    const VER = "v11";
+    const VER = "v12";
     const vd = document.createElement("div");
     vd.style.cssText = "position:fixed;bottom:2px;right:6px;font-size:9px;color:#555;z-index:99;";
     vd.textContent = VER;
